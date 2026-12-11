@@ -38,7 +38,7 @@ def provider_api_key(p: AIProvider) -> str | None:
 def _cfg(p: AIProvider) -> ProviderConfig:
     return ProviderConfig(name=p.name, kind=p.kind, base_url=p.base_url, api_key=provider_api_key(p),
                           timeout=float(p.timeout_seconds or get_settings().ai_default_timeout_seconds),
-                          extra=dict(p.extra or {}))
+                          extra=dict(p.extra or {}), auth_type=p.auth_type or "bearer")
 
 
 def _candidates(db, task_type: str) -> tuple[AITaskRoute, list[tuple[AIModel, AIProvider]]]:
@@ -141,6 +141,10 @@ def _run(req: AIRequest, snapshot: list, route_params: dict, route_max, prompt_v
             continue
         if not is_mock and not cfg.api_key:
             errors.append(f"{cfg.name}/{model_name}: API key not configured")
+            continue
+        if not is_mock and req.operation != "image" and not (pin0 or 0) and not (pout0 or 0):
+            # imported without a published price: its cost could not be reserved against the budgets
+            errors.append(f"{cfg.name}/{model_name}: no price in the catalog")
             continue
         want = req.max_output_tokens
         rp = rparams or {}

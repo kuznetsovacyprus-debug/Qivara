@@ -21,7 +21,7 @@ export default function Costs() {
         <tbody>{budgets?.map((x) => <tr key={x.id}><td>{x.scope} {x.scope_value}</td><td>{x.period}</td><td>{x.spent.toFixed(4)} {x.currency}</td><td>{x.limit}</td><td>{x.pct?.toFixed(1)}</td><td>{x.alert_threshold_pct}%</td>
           <td><button className="danger" onClick={async () => { await api(`/api/ai/budgets/${x.id}`, { method: "DELETE" }); reload(); }}>×</button></td></tr>)}</tbody></table>
       <div className="panel form-grid">
-        <div><label>scope</label><select value={b.scope} onChange={(e) => setB({ ...b, scope: e.target.value })}>{["global", "novel", "locale", "task_type"].map((s) => <option key={s}>{s}</option>)}</select></div>
+        <div><label>scope</label><select value={b.scope} onChange={(e) => setB({ ...b, scope: e.target.value })}>{["global", "provider", "novel", "locale", "task_type"].map((s) => <option key={s}>{s}</option>)}</select></div>
         <div><label>scope_value (novel id / ru / en / task)</label><input value={b.scope_value} onChange={(e) => setB({ ...b, scope_value: e.target.value })} /></div>
         <div><label>period</label><select value={b.period} onChange={(e) => setB({ ...b, period: e.target.value })}>{["day", "month", "total"].map((s) => <option key={s}>{s}</option>)}</select></div>
         <div><label>currency</label><input value={b.currency} onChange={(e) => setB({ ...b, currency: e.target.value })} /></div>

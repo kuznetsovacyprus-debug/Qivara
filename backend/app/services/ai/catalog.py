@@ -94,6 +94,7 @@ def seed_catalog(db: Session, path: Path | None = None) -> dict:
 
 def check_availability(db: Session, transport=None) -> dict:
     """Ask each provider for its model list (no tokens generated, nothing billed) and mark catalog models."""
+    from app.services.ai import registry
     from app.services.ai.providers import list_models
     from app.services.ai.router import _cfg
 
@@ -113,8 +114,11 @@ def check_availability(db: Session, transport=None) -> dict:
             entry.update(ok=True, remote_count=len(remote_ids), remote_models=sorted(remote_ids)[:300])
             if remote and "key_check" in remote[0]:
                 entry["key_check"] = remote[0]["key_check"] or "no key"
+            registry.record_check(p, remote, None, now)
         except FactoryError as e:
             entry["error"] = f"{e.code}: {str(e)[:200]}"
+            registry.record_check(p, None, e, now)
+        entry["connection_status"] = p.connection_status
         by_id = {r["id"]: r for r in remote if r.get("id")}
         by_display = {(r.get("display_name") or "").strip().lower(): r for r in remote if r.get("display_name")}
         for m in models:

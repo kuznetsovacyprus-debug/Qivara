@@ -626,3 +626,26 @@ third-party dubs/subtitles. Existing code kept and switched off; nothing deleted
 - Next (stage 02/04): Official Trailer (YouTube, official channels, nocookie, click-to-load), Where to Watch with
   region/languages/access/last-checked, people/characters/studios/events, Personal Drama Tracker (Website-owned),
   demand by work and locale (EN/RU) in Core.
+
+## Translation Lab & Multi-Model AI Engine (2026-12-11, owner request)
+
+Plan: phases A–H, gap analysis in the project folder (`QIVARA_MASTER_V3/TRANSLATION_LAB/GAP_ANALYSIS_AND_PLAN.md`),
+approved by the owner 2026-12-11 21:06 UTC. Owner rule: all new models are connected through the Atlas Cloud key.
+
+- Owner decisions applied to the catalog profile "balanced": translation and editing on DeepSeek V4.1 Flash
+  (reasoning off; reserves Qwen 3.7 Plus, Qwen 3.8 Max); QA on Qwen 3.7 Plus (reasoning off; reserve Qwen 3.8 Max),
+  so the translator never checks its own work.
+- **Phase A — Provider Registry: done.** Migration 0018 adds to `ai_providers`: auth_type (bearer / x-api-key /
+  x-goog-api-key / none, used by the OpenAI-compatible adapter), connection_status, connection_error,
+  last_connection_check, remote_model_count, rate_limits, data_policy (provider terms as checked by a person).
+  `app/services/ai/registry.py`: free connection check, the provider's model list with prices marked against the
+  registry, import of chosen models (ids, prices, context and output limits only from the provider's list; imported
+  models start disabled; a model without a published price cannot be enabled, and the router refuses any paid
+  model without a price). OpenRouter-style per-token prices are converted to per-1M. Budgets gain scope
+  `provider` (scope_value = provider name). Presets: Atlas Cloud, OpenRouter (optional), custom OpenAI-compatible.
+  API: `GET /api/ai/provider-presets`, `POST /api/ai/providers/{id}/check`, `GET /api/ai/providers/{id}/remote-models`,
+  `POST /api/ai/providers/{id}/import-models`. CLI: `ai-remote-models [--provider] [--match glm,minimax]`,
+  `ai-import-models --ids ...`. Admin /ai: provider status and check button, provider model list with import,
+  model enable switch; /costs: provider budgets. Tests: tests/test_provider_registry.py.
+- Next: phase B (model families, price history, reasoning tokens, retries with backoff and circuit breaker,
+  kill switch and pause in the admin, budgets per model / chapter / Translation Lab).

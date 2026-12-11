@@ -25,11 +25,13 @@ def period_start(db: Session, period: str, now: datetime | None = None) -> datet
     return None  # total
 
 
-def applicable_budgets(db: Session, *, currency: str, novel_id=None, locale=None, task_type=None) -> list[Budget]:
+def applicable_budgets(db: Session, *, currency: str, novel_id=None, locale=None, task_type=None,
+                       provider_name=None) -> list[Budget]:
     rows = db.scalars(select(Budget).where(Budget.enabled.is_(True), Budget.currency == currency)).all()
     out = []
     for b in rows:
         if b.scope == "global" \
+                or (b.scope == "provider" and provider_name and b.scope_value == provider_name) \
                 or (b.scope == "novel" and novel_id and b.scope_value == str(novel_id)) \
                 or (b.scope == "locale" and locale and b.scope_value == locale) \
                 or (b.scope == "task_type" and task_type and b.scope_value == task_type):
@@ -44,7 +46,9 @@ def spent(db: Session, b: Budget) -> Decimal:
     start = period_start(db, b.period)
     if start is not None:
         q = q.where(UsageLedger.created_at >= start)
-    if b.scope == "novel":
+    if b.scope == "provider":
+        q = q.where(UsageLedger.provider_name == b.scope_value)
+    elif b.scope == "novel":
         q = q.where(UsageLedger.novel_id == b.scope_value)
     elif b.scope == "locale":
         q = q.where(UsageLedger.locale == b.scope_value)
@@ -58,7 +62,7 @@ def reserve(db: Session, ledger: UsageLedger) -> None:
     db.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": BUDGET_LOCK_KEY})
     est = Decimal(ledger.estimated_cost)
     for b in applicable_budgets(db, currency=ledger.currency, novel_id=ledger.novel_id, locale=ledger.locale,
-                                task_type=ledger.task_type):
+                                task_type=ledger.task_type, provider_name=ledger.provider_name):
         used = spent(db, b)
         if used + est > b.limit_amount:
             start = period_start(db, b.period)

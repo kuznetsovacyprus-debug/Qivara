@@ -5,6 +5,42 @@ import { api } from "@/lib/api";
 import { useApi } from "@/lib/hooks";
 import { useT } from "@/lib/i18n";
 
+function ProviderModels({ providers, onDone }: { providers: any[]; onDone: () => void }) {
+  const { t } = useT();
+  const [pid, setPid] = useState<string>("");
+  const [match, setMatch] = useState("");
+  const [list, setList] = useState<any>(null);
+  const [sel, setSel] = useState<string[]>([]);
+  const [rep, setRep] = useState<any>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const id = pid || providers.find((p) => p.name === "Atlas Cloud")?.id || "";
+  const run = async (fn: () => Promise<void>) => { setErr(null); setBusy(true); try { await fn(); } catch (e) { setErr((e as Error).message); } finally { setBusy(false); } };
+  const load = () => run(async () => { setRep(null); setSel([]); setList(await api(`/api/ai/providers/${id}/remote-models${match ? `?match=${encodeURIComponent(match)}` : ""}`)); });
+  return (
+    <div className="panel">
+      <h3>{t("prov_models_from")}</h3>
+      <div className="muted">{t("prov_import_note")}</div>
+      <div className="row">
+        <select value={id} onChange={(e) => setPid(e.target.value)}>{providers.filter((p) => !p.is_mock).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select>
+        <input placeholder={t("prov_filter")} value={match} onChange={(e) => setMatch(e.target.value)} />
+        <button onClick={load} disabled={busy || !id}>{t("prov_load")}</button>
+        <button className="primary" disabled={busy || !sel.length} onClick={() => run(async () => { setRep(await api(`/api/ai/providers/${id}/import-models`, { body: { external_model_ids: sel } })); onDone(); load(); })}>{t("prov_import")} ({sel.length})</button>
+      </div>
+      <Err e={err} />
+      {rep && <pre>{JSON.stringify(rep, null, 1)}</pre>}
+      {list && <><div className="muted">{list.connection_status} · {list.remote_model_count} · {list.price_source}</div>
+        <table><thead><tr><th></th><th>model id</th><th>in / cached / out USD per 1M</th><th>context / max out</th><th>registry</th></tr></thead>
+          <tbody>{list.models.map((m: any) => <tr key={m.external_model_id}>
+            <td><input type="checkbox" disabled={m.in_registry} checked={sel.includes(m.external_model_id)} onChange={(e) => setSel(e.target.checked ? [...sel, m.external_model_id] : sel.filter((x) => x !== m.external_model_id))} /></td>
+            <td className="mono">{m.external_model_id}<div className="muted">{m.display_name}</div></td>
+            <td>{m.priced ? `${m.input_price_per_million} / ${m.cached_input_price ?? "—"} / ${m.output_price_per_million}` : <Badge v="no price" />}</td>
+            <td>{m.context_window ?? "—"} / {m.max_output_tokens ?? "—"}</td>
+            <td>{m.in_registry ? <Badge v={m.enabled ? "enabled" : "disabled"} /> : "—"}</td></tr>)}</tbody></table></>}
+    </div>
+  );
+}
+
 export default function AI() {
   const { t } = useT();
   const { data: meta } = useApi<any>("/api/ai/meta");
@@ -25,23 +61,31 @@ export default function AI() {
       {cfg && !cfg.ai_live_calls_enabled && <div className="note">{t("live_off")}</div>}
       <Err e={err} />
       <h2>{t("providers")}</h2>
-      <table><thead><tr><th>Name</th><th>Kind</th><th>Base URL</th><th>Key</th><th>Enabled</th></tr></thead>
+      <table><thead><tr><th>Name</th><th>Kind</th><th>Base URL</th><th>Key</th><th>{t("prov_status")}</th><th>Enabled</th></tr></thead>
         <tbody>{providers?.map((x) => <tr key={x.id}><td>{x.name}{x.is_mock && <div className="muted">{t("mock_note")}</div>}</td><td>{x.kind}</td><td className="mono">{x.base_url}</td>
-          <td>{x.api_key_stored ? "stored (encrypted)" : x.api_key_env ? `env ${x.api_key_env}` : "—"} {x.api_key_available ? <Badge v="ok" /> : !x.is_mock && <Badge v="missing" />}</td>
+          <td>{x.api_key_stored ? "stored (encrypted)" : x.api_key_env ? `env ${x.api_key_env}` : "—"} {x.api_key_available ? <Badge v="ok" /> : !x.is_mock && <Badge v="missing" />}<div className="muted">auth {x.auth_type}</div></td>
+          <td>{!x.is_mock && <><Badge v={x.connection_status} /> {x.remote_model_count != null && <span className="muted">{x.remote_model_count} models</span>}
+            {x.connection_error && <div className="muted">{x.connection_error}</div>}
+            <div className="muted">{x.last_connection_check ? new Date(x.last_connection_check).toLocaleString() : ""}</div>
+            <button onClick={() => run(async () => { await api(`/api/ai/providers/${x.id}/check`, { body: {} }); rp(); })}>{t("prov_check")}</button></>}</td>
           <td><button onClick={() => run(async () => { await api(`/api/ai/providers/${x.id}`, { method: "PATCH", body: { enabled: !x.enabled } }); rp(); })}>{x.enabled ? "on" : "off"}</button></td></tr>)}</tbody></table>
       <div className="panel form-grid">
         <div><label>name</label><input value={p.name} onChange={(e) => setP({ ...p, name: e.target.value })} /></div>
         <div><label>kind</label><select value={p.kind} onChange={(e) => setP({ ...p, kind: e.target.value })}>{meta?.provider_kinds.map((k: string) => <option key={k}>{k}</option>)}</select></div>
         <div><label>base_url</label><input value={p.base_url} onChange={(e) => setP({ ...p, base_url: e.target.value })} /></div>
+        <div><label>auth_type</label><select value={p.auth_type ?? "bearer"} onChange={(e) => setP({ ...p, auth_type: e.target.value })}>{(meta?.auth_types ?? ["bearer"]).map((k: string) => <option key={k}>{k}</option>)}</select></div>
         <div><label>api_key_env (env var name)</label><input value={p.api_key_env} onChange={(e) => setP({ ...p, api_key_env: e.target.value })} /></div>
         <div><label>api_key (write-only, encrypted)</label><input type="password" value={p.api_key} onChange={(e) => setP({ ...p, api_key: e.target.value })} /></div>
         <div><button className="primary" disabled={!p.name} onClick={() => run(async () => { await api("/api/ai/providers", { body: { ...p, base_url: p.base_url || null, api_key_env: p.api_key_env || null, api_key: p.api_key || null } }); setP({ ...p, name: "", api_key: "" }); rp(); })}>{t("create")}</button></div>
       </div>
 
+      {providers && <ProviderModels providers={providers} onDone={rm} />}
+
       <h2>{t("models")}</h2>
-      <table><thead><tr><th>Model</th><th>Provider</th><th>Price in / out per 1M tok</th><th>Context / max out</th><th>Params</th></tr></thead>
+      <table><thead><tr><th>Model</th><th>Provider</th><th>Price in / out per 1M tok</th><th>Context / max out</th><th>Params</th><th>Enabled</th></tr></thead>
         <tbody>{models?.map((x) => <tr key={x.id}><td className="mono">{x.model_name}</td><td>{providers?.find((y) => y.id === x.provider_id)?.name}</td>
-          <td>{x.input_price_per_mtok} / {x.output_price_per_mtok} {x.currency}</td><td>{x.context_window} / {x.max_output_tokens}</td><td className="mono">{JSON.stringify(x.default_params)}</td></tr>)}</tbody></table>
+          <td>{x.input_price_per_mtok} / {x.output_price_per_mtok} {x.currency}</td><td>{x.context_window} / {x.max_output_tokens}</td><td className="mono">{JSON.stringify(x.default_params)}</td>
+          <td><button onClick={() => run(async () => { await api(`/api/ai/models/${x.id}`, { method: "PATCH", body: { enabled: !x.enabled } }); rm(); })}>{x.enabled ? "on" : "off"}</button>{x.availability_note && <div className="muted" style={{ maxWidth: 240 }}>{x.availability_note}</div>}</td></tr>)}</tbody></table>
       <div className="panel form-grid">
         <div><label>provider</label><select value={m.provider_id} onChange={(e) => setM({ ...m, provider_id: e.target.value })}><option value="">—</option>{providers?.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select></div>
         {["model_name", "currency", "input_price_per_mtok", "output_price_per_mtok", "context_window", "max_output_tokens"].map((k) => <div key={k}><label>{k}</label><input value={m[k]} onChange={(e) => setM({ ...m, [k]: e.target.value })} /></div>)}

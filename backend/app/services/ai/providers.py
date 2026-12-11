@@ -23,6 +23,19 @@ def _http_error(provider: str, status: int, body: str) -> ProviderError:
                          retryable=status in RETRYABLE_STATUS, details={"status": status})
 
 
+def auth_headers(cfg: ProviderConfig) -> dict:
+    """Headers for an OpenAI-compatible API, by the provider's authentication type. The key only ever goes here."""
+    extra = dict(cfg.extra.get("headers") or {})
+    t = cfg.auth_type or "bearer"
+    if t == "none" or not cfg.api_key:
+        return extra
+    if t == "x-api-key":
+        return {"x-api-key": cfg.api_key, **extra}
+    if t == "x-goog-api-key":
+        return {"x-goog-api-key": cfg.api_key, **extra}
+    return {"Authorization": f"Bearer {cfg.api_key}", **extra}
+
+
 def _oa_content(m):
     if not getattr(m, "images", None):
         return m.content
@@ -46,7 +59,7 @@ class OpenAICompatibleAdapter(ProviderAdapter):
                 **body_params}
         if req.json_mode:
             body.setdefault("response_format", {"type": "json_object"})
-        headers = {"Authorization": f"Bearer {cfg.api_key}", **cfg.extra.get("headers", {})}
+        headers = auth_headers(cfg)
         t0 = time.monotonic()
         try:
             with httpx.Client(timeout=cfg.timeout, transport=self.transport) as c:
@@ -72,7 +85,7 @@ class OpenAICompatibleAdapter(ProviderAdapter):
     def _post(self, cfg, path: str, body: dict) -> tuple[dict, int]:
         if not cfg.base_url:
             raise ProviderError(f"Provider {cfg.name} has no base_url", code="config")
-        headers = {"Authorization": f"Bearer {cfg.api_key}", **cfg.extra.get("headers", {})}
+        headers = auth_headers(cfg)
         t0 = time.monotonic()
         try:
             with httpx.Client(timeout=cfg.timeout, transport=self.transport) as c:
@@ -337,7 +350,7 @@ def list_models(kind: str, cfg: ProviderConfig, transport: httpx.BaseTransport |
                 if not cfg.base_url:
                     raise ProviderError(f"Provider {cfg.name} has no base_url", code="config")
                 r = c.get(cfg.base_url.rstrip("/") + "/models",
-                          headers={"Authorization": f"Bearer {cfg.api_key}", **cfg.extra.get("headers", {})})
+                          headers=auth_headers(cfg))
                 if r.status_code != 200:
                     raise _http_error(cfg.name, r.status_code, r.text)
                 return [{"id": m.get("id"), "owned_by": m.get("owned_by")} for m in r.json().get("data") or []]
@@ -409,13 +422,22 @@ def _gateway_models(c: httpx.Client, cfg: ProviderConfig) -> list[dict]:
                         return None
             return None
 
+        inp, outp, cached = num(m, "input_price", "inputPrice"), num(m, "output_price", "outputPrice"), \
+            num(m, "cache_price", "cached_price")
+        pr = m.get("pricing") if isinstance(m.get("pricing"), dict) else None
+        if inp is None and pr:  # OpenRouter style: USD per token as strings -> USD per 1M tokens
+            def per_m(k, pr=pr):
+                v = num(pr, k)
+                return None if v is None or v < 0 else round(v * 1_000_000, 6)
+            inp, outp, cached = per_m("prompt"), per_m("completion"), per_m("input_cache_read")
+        top = m.get("top_provider") if isinstance(m.get("top_provider"), dict) else {}
         out.append({"id": mid, "display_name": m.get("display_name") or m.get("name"),
-                    "input": num(m, "input_price", "inputPrice"), "output": num(m, "output_price", "outputPrice"),
-                    "cached": num(m, "cache_price", "cached_price"), "context_window": m.get("context_length"),
-                    "max_output_tokens": m.get("max_completion_tokens"), "features": m.get("supported_features")})
+                    "input": inp, "output": outp, "cached": cached, "context_window": m.get("context_length"),
+                    "max_output_tokens": m.get("max_completion_tokens") or top.get("max_completion_tokens"),
+                    "features": m.get("supported_features") or m.get("supported_parameters")})
     key_check = None
     if cfg.api_key and cfg.base_url:
-        rk = c.get(cfg.base_url.rstrip("/") + "/models", headers={"Authorization": f"Bearer {cfg.api_key}"})
+        rk = c.get(cfg.base_url.rstrip("/") + "/models", headers=auth_headers(cfg))
         key_check = {200: "valid", 401: "rejected", 403: "rejected"}.get(rk.status_code, f"not verifiable (HTTP {rk.status_code})")
     for o in out:
         o["key_check"] = key_check

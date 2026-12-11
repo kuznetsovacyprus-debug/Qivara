@@ -15,9 +15,10 @@ from app.core.crypto import encrypt, mask
 from app.core.db import get_db
 from app.core.errors import BudgetExceeded, ProviderError
 from app.models import AIModel, AIProvider, AITaskRoute, Budget, UsageLedger
-from app.models.ai import PROVIDER_KINDS, TASK_TYPES
+from app.models.ai import AUTH_TYPES, BUDGET_SCOPES, PROVIDER_KINDS, TASK_TYPES
 from app.services import audit
 from app.services.ai import budget as budget_svc
+from app.services.ai import registry
 from app.services.ai import router as ai_router
 from app.services.ai.base import AIMessage, AIRequest
 from app.services.audit import Actor
@@ -34,6 +35,9 @@ class ProviderIn(BaseModel):
     enabled: bool = True
     extra: dict = {}
     timeout_seconds: int | None = None
+    auth_type: str = "bearer"
+    rate_limits: dict = {}
+    data_policy: dict = {}
 
 
 def provider_out(p: AIProvider) -> dict:
@@ -46,12 +50,19 @@ def provider_out(p: AIProvider) -> dict:
     return {"id": str(p.id), "name": p.name, "kind": p.kind, "base_url": p.base_url, "api_key_env": p.api_key_env,
             "api_key_stored": bool(p.api_key_enc), "api_key_masked": mask("x" * 12) if p.api_key_enc else None,
             "api_key_available": key_present, "enabled": p.enabled, "is_mock": p.is_mock or p.kind == "mock",
-            "extra": p.extra, "timeout_seconds": p.timeout_seconds}
+            "extra": p.extra, "timeout_seconds": p.timeout_seconds, "auth_type": p.auth_type,
+            "rate_limits": p.rate_limits or {}, "data_policy": p.data_policy or {}, **registry.provider_status(p)}
 
 
 @router.get("/meta")
 def meta(actor: Actor = Depends(viewer)):
-    return {"provider_kinds": PROVIDER_KINDS, "task_types": TASK_TYPES}
+    return {"provider_kinds": PROVIDER_KINDS, "task_types": TASK_TYPES, "auth_types": AUTH_TYPES,
+            "budget_scopes": BUDGET_SCOPES}
+
+
+@router.get("/provider-presets")
+def provider_presets(actor: Actor = Depends(viewer)):
+    return registry.PRESETS
 
 
 @router.get("/providers")
@@ -63,9 +74,14 @@ def providers(actor: Actor = Depends(viewer), db: Session = Depends(get_db)):
 def create_provider(body: ProviderIn, actor: Actor = Depends(admin), db: Session = Depends(get_db)):
     if body.kind not in PROVIDER_KINDS:
         raise HTTPException(400, f"kind must be one of {PROVIDER_KINDS}")
+    if body.auth_type not in AUTH_TYPES:
+        raise HTTPException(400, f"auth_type must be one of {AUTH_TYPES}")
+    if db.scalar(select(AIProvider).where(AIProvider.name == body.name)):
+        raise HTTPException(409, "A provider with this name exists")
     p = AIProvider(name=body.name, kind=body.kind, base_url=body.base_url, api_key_env=body.api_key_env,
                    api_key_enc=encrypt(body.api_key) if body.api_key else None, enabled=body.enabled,
-                   extra=body.extra, timeout_seconds=body.timeout_seconds, is_mock=body.kind == "mock")
+                   extra=body.extra, timeout_seconds=body.timeout_seconds, is_mock=body.kind == "mock",
+                   auth_type=body.auth_type, rate_limits=body.rate_limits, data_policy=body.data_policy)
     db.add(p)
     db.flush()
     audit.record(db, actor, "ai.provider_created", "ai_provider", p.id, {"name": p.name, "kind": p.kind})
@@ -79,7 +95,10 @@ def update_provider(pid: uuid.UUID, body: dict, actor: Actor = Depends(admin), d
     if p is None:
         raise HTTPException(404, "Provider not found")
     changed = []
-    for k in ("name", "base_url", "api_key_env", "enabled", "extra", "timeout_seconds"):
+    if "auth_type" in body and body["auth_type"] not in AUTH_TYPES:
+        raise HTTPException(400, f"auth_type must be one of {AUTH_TYPES}")
+    for k in ("name", "base_url", "api_key_env", "enabled", "extra", "timeout_seconds", "auth_type", "rate_limits",
+              "data_policy"):
         if k in body:
             setattr(p, k, body[k])
             changed.append(k)
@@ -89,6 +108,52 @@ def update_provider(pid: uuid.UUID, body: dict, actor: Actor = Depends(admin), d
     audit.record(db, actor, "ai.provider_updated", "ai_provider", p.id, {"fields": changed})
     db.commit()
     return provider_out(p)
+
+
+def _provider(db: Session, pid: uuid.UUID) -> AIProvider:
+    p = db.get(AIProvider, pid)
+    if p is None:
+        raise HTTPException(404, "Provider not found")
+    return p
+
+
+@router.post("/providers/{pid}/check")
+def check_provider(pid: uuid.UUID, actor: Actor = Depends(operator), db: Session = Depends(get_db)):
+    """Free connection check: the provider's model list only, nothing is generated or billed."""
+    p = _provider(db, pid)
+    out = registry.check_connection(db, p)
+    audit.record(db, actor, "ai.provider_checked", "ai_provider", p.id, {"status": p.connection_status})
+    db.commit()
+    return out
+
+
+@router.get("/providers/{pid}/remote-models")
+def provider_remote_models(pid: uuid.UUID, match: str | None = None, actor: Actor = Depends(operator),
+                           db: Session = Depends(get_db)):
+    p = _provider(db, pid)
+    try:
+        out = registry.remote_models(db, p, match)
+    except ProviderError as e:
+        db.commit()  # keep the recorded connection status
+        raise HTTPException(502, f"{e.code}: {str(e)[:300]}") from e
+    db.commit()
+    return out
+
+
+class ImportIn(BaseModel):
+    external_model_ids: list[str] = Field(..., min_length=1, max_length=100)
+
+
+@router.post("/providers/{pid}/import-models")
+def provider_import_models(pid: uuid.UUID, body: ImportIn, actor: Actor = Depends(admin), db: Session = Depends(get_db)):
+    p = _provider(db, pid)
+    try:
+        rep = registry.import_models(db, p, body.external_model_ids, by=actor.label or "admin")
+    except ProviderError as e:
+        raise HTTPException(502, f"{e.code}: {str(e)[:300]}") from e
+    audit.record(db, actor, "ai.models_imported", "ai_provider", p.id, rep)
+    db.commit()
+    return rep
 
 
 class ModelIn(BaseModel):
@@ -144,6 +209,10 @@ def update_model(mid: uuid.UUID, body: dict, actor: Actor = Depends(admin), db: 
     for k, v in body.items():
         if k in allowed:
             setattr(m, k, v)
+    p = db.get(AIProvider, m.provider_id)
+    if m.enabled and not (p.is_mock or p.kind == "mock") and registry.unpriced(m):
+        db.rollback()
+        raise HTTPException(400, "Enter the model's input/output prices (from the provider) before enabling it")
     if {"input_price_per_mtok", "output_price_per_mtok", "cached_input_price_per_mtok", "price_rules"} & set(body) \
             and "price_checked_on" not in body:
         m.price_checked_on = date.today().isoformat()  # a manual price edit is newer than the catalog file
@@ -235,7 +304,7 @@ def budgets(actor: Actor = Depends(viewer), db: Session = Depends(get_db)):
 
 @router.post("/budgets", status_code=201)
 def create_budget(body: BudgetIn, actor: Actor = Depends(admin), db: Session = Depends(get_db)):
-    if body.scope not in ("global", "novel", "locale", "task_type") or body.period not in ("day", "month", "total"):
+    if body.scope not in BUDGET_SCOPES or body.period not in ("day", "month", "total"):
         raise HTTPException(400, "Invalid scope or period")
     if body.scope != "global" and not body.scope_value:
         raise HTTPException(400, "scope_value required")

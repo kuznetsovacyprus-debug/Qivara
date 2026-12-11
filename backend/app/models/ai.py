@@ -16,6 +16,9 @@ TASK_TYPES = (
     "book_design", "quote_selection",
 )
 REASONING_MODES = ("default", "off", "on")
+AUTH_TYPES = ("bearer", "x-api-key", "x-goog-api-key", "none")
+CONNECTION_STATUSES = ("unknown", "ok", "no_key", "key_rejected", "error", "disabled")
+BUDGET_SCOPES = ("global", "provider", "novel", "locale", "task_type")
 
 
 class AIProvider(UUIDPk, Timestamps, Base):
@@ -29,6 +32,17 @@ class AIProvider(UUIDPk, Timestamps, Base):
     is_mock: Mapped[bool] = mapped_column(Boolean, default=False)
     extra: Mapped[dict] = mapped_column(JSONB, default=dict)  # headers, org ids, etc. (non-secret)
     timeout_seconds: Mapped[int | None] = mapped_column(Integer)
+    # Provider Registry (Translation Lab phase A)
+    auth_type: Mapped[str] = mapped_column(String(20), default="bearer", server_default="bearer")  # AUTH_TYPES
+    connection_status: Mapped[str] = mapped_column(String(20), default="unknown", server_default="unknown")
+    connection_error: Mapped[str | None] = mapped_column(String(500))  # never contains the key
+    last_connection_check: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    remote_model_count: Mapped[int | None] = mapped_column(Integer)  # models the provider lists
+    # {"requests_per_minute": n, "tokens_per_minute": n, "concurrency": n} - as published by the provider
+    rate_limits: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
+    # provider terms as checked by a person: {"stores_prompts": bool, "trains_on_prompts": bool,
+    #  "commercial_output_ok": bool, "source": url, "checked_on": "YYYY-MM-DD", "note": "..."}
+    data_policy: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
 
 
 class AIModel(UUIDPk, Timestamps, Base):
@@ -73,7 +87,8 @@ class AITaskRoute(UUIDPk, Timestamps, Base):
 
 
 class Budget(UUIDPk, Timestamps, Base):
-    """Spending limit. scope: global | novel | locale | task_type. period: day | month | total."""
+    """Spending limit. scope: global | provider | novel | locale | task_type. period: day | month | total.
+    provider budgets name the provider (ai_providers.name) in scope_value."""
 
     __tablename__ = "budgets"
     __table_args__ = (UniqueConstraint("scope", "scope_value", "period", "currency"),)

@@ -54,6 +54,7 @@ class ProviderConfig:
     api_key: str | None
     timeout: float
     extra: dict
+    auth_type: str = "bearer"  # bearer | x-api-key | x-goog-api-key | none (OpenAI-compatible APIs)
 
 
 class ProviderAdapter:

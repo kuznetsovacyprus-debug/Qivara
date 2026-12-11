@@ -269,6 +269,12 @@ def main(argv=None) -> int:
     sub.add_parser("seed-priority-novels")
     sub.add_parser("seed-ai-catalog")
     sub.add_parser("ai-check")
+    rm = sub.add_parser("ai-remote-models", help="free: list a provider's models with prices (default Atlas Cloud)")
+    rm.add_argument("--provider", default="Atlas Cloud")
+    rm.add_argument("--match", default=None, help="comma-separated substrings, e.g. glm,minimax,kimi")
+    im = sub.add_parser("ai-import-models", help="add models from the provider's list (imported disabled)")
+    im.add_argument("--provider", default="Atlas Cloud")
+    im.add_argument("--ids", required=True, help="comma-separated model ids exactly as the provider lists them")
     pp = sub.add_parser("ai-apply-profile")
     pp.add_argument("name", choices=["economy", "balanced", "premium"])
     ps = sub.add_parser("prepare-source")
@@ -334,6 +340,8 @@ def main(argv=None) -> int:
             print(catalog.seed_catalog(db))
     elif a.cmd == "ai-check":
         ai_check()
+    elif a.cmd in ("ai-remote-models", "ai-import-models"):
+        return ai_registry_cmd(a)
     elif a.cmd == "ai-apply-profile":
         from app.services.ai import catalog
 
@@ -433,6 +441,38 @@ def drama_check(a) -> int:
         with open(a.out, "w", encoding="utf-8") as f:
             json.dump(rep, f, ensure_ascii=False, indent=2)
         print(f"report written to {a.out}")
+    return 0
+
+
+def ai_registry_cmd(a) -> int:
+    """Provider Registry from the command line. Free: reads the provider's model list only. Prints no keys."""
+    from sqlalchemy import select
+
+    from app.core.errors import FactoryError
+    from app.models import AIProvider
+    from app.services.ai import registry
+
+    with session_scope() as db:
+        p = db.scalar(select(AIProvider).where(AIProvider.name == a.provider))
+        if p is None:
+            print(f"provider '{a.provider}' not found")
+            return 2
+        try:
+            if a.cmd == "ai-remote-models":
+                rep = registry.remote_models(db, p, a.match)
+                print(f"{p.name}: {rep['connection_status']} {rep['connection_error'] or ''}, "
+                      f"{rep['remote_model_count']} models offered; prices from {rep['price_source']}")
+                for m in rep["models"]:
+                    price = (f"in {m['input_price_per_million']} out {m['output_price_per_million']} USD/1M"
+                             if m["priced"] else "NO PRICE")
+                    reg = "in registry" + (" (enabled)" if m["enabled"] else " (disabled)") if m["in_registry"] else ""
+                    print(f"  {m['external_model_id']:<48} {price:<34} ctx {m['context_window'] or '-':<8} {reg}")
+            else:
+                rep = registry.import_models(db, p, a.ids.split(","), by="cli")
+                print(json.dumps(rep, ensure_ascii=False, indent=1))
+        except FactoryError as e:
+            print(f"{p.name}: {e.code}: {str(e)[:300]}")
+            return 1
     return 0
 
 
