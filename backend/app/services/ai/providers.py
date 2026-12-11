@@ -18,9 +18,33 @@ from app.services.ai.base import AIRequest, AIResponse, ProviderAdapter, Provide
 RETRYABLE_STATUS = {408, 409, 425, 429, 500, 502, 503, 504, 529}
 
 
-def _http_error(provider: str, status: int, body: str) -> ProviderError:
+def _http_error(provider: str, status: int, body: str, retry_after: str | None = None) -> ProviderError:
+    details = {"status": status}
+    try:
+        if retry_after:
+            details["retry_after"] = float(retry_after)
+    except ValueError:
+        pass
+    low = (body or "").lower()
+    if status == 402 or "insufficient balance" in low or "insufficient_quota" in low:
+        details["error_type"] = "insufficient_balance"
+    elif status in (400, 413) and ("context" in low and ("length" in low or "window" in low or "too long" in low)):
+        details["error_type"] = "context_overflow"
+    elif status in (404,) and "model" in low:
+        details["error_type"] = "model_unavailable"
     return ProviderError(f"{provider} HTTP {status}: {body[:300]}", code=f"http_{status}",
-                         retryable=status in RETRYABLE_STATUS, details={"status": status})
+                         retryable=status in RETRYABLE_STATUS, details=details)
+
+
+def _net_error(provider: str, e: Exception) -> ProviderError:
+    """Connection never made -> safe to retry. Anything after the request may have been sent (read timeout, dropped
+    connection) -> outcome unknown: the provider may have processed and billed it, so it is never retried blindly."""
+    if isinstance(e, httpx.ConnectTimeout | httpx.ConnectError | httpx.PoolTimeout):
+        return ProviderError(f"{provider} connection failed: {type(e).__name__}", code="connect_failed",
+                             retryable=True, details={"error_type": "connect_failed", "sent": False})
+    kind = "timeout" if isinstance(e, httpx.TimeoutException) else "network"
+    return ProviderError(f"{provider} {kind} after sending ({type(e).__name__}); outcome unknown", code=kind,
+                         retryable=False, details={"error_type": "outcome_unknown", "sent": True})
 
 
 def auth_headers(cfg: ProviderConfig) -> dict:
@@ -64,17 +88,16 @@ class OpenAICompatibleAdapter(ProviderAdapter):
         try:
             with httpx.Client(timeout=cfg.timeout, transport=self.transport) as c:
                 r = c.post(cfg.base_url.rstrip("/") + "/chat/completions", json=body, headers=headers)
-        except httpx.TimeoutException as e:
-            raise ProviderError(f"{cfg.name} timeout", code="timeout", retryable=True) from e
         except httpx.HTTPError as e:
-            raise ProviderError(f"{cfg.name} network error: {e}", code="network", retryable=True) from e
+            raise _net_error(cfg.name, e) from e
         if r.status_code != 200:
-            raise _http_error(cfg.name, r.status_code, r.text)
+            raise _http_error(cfg.name, r.status_code, r.text, r.headers.get("retry-after"))
         data = r.json()
         choice = (data.get("choices") or [{}])[0]
         usage = data.get("usage") or {}
         cached = (usage.get("prompt_tokens_details") or {}).get("cached_tokens", 0) or usage.get("prompt_cache_hit_tokens", 0)
-        return AIResponse(
+        reasoning = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens") or 0
+        return AIResponse(reasoning_tokens=reasoning, usage_reported=bool(usage),
             text=(choice.get("message") or {}).get("content") or "", input_tokens=usage.get("prompt_tokens", 0),
             output_tokens=usage.get("completion_tokens", 0), model_name=data.get("model", model_name),
             provider_name=cfg.name, stop_reason=choice.get("finish_reason"),
@@ -90,12 +113,10 @@ class OpenAICompatibleAdapter(ProviderAdapter):
         try:
             with httpx.Client(timeout=cfg.timeout, transport=self.transport) as c:
                 r = c.post(cfg.base_url.rstrip("/") + path, json=body, headers=headers)
-        except httpx.TimeoutException as e:
-            raise ProviderError(f"{cfg.name} timeout", code="timeout", retryable=True) from e
         except httpx.HTTPError as e:
-            raise ProviderError(f"{cfg.name} network error: {e}", code="network", retryable=True) from e
+            raise _net_error(cfg.name, e) from e
         if r.status_code != 200:
-            raise _http_error(cfg.name, r.status_code, r.text)
+            raise _http_error(cfg.name, r.status_code, r.text, r.headers.get("retry-after"))
         return r.json(), int((time.monotonic() - t0) * 1000)
 
     def embed(self, cfg, model_name, req, body_params):
@@ -147,7 +168,8 @@ class AnthropicAdapter(ProviderAdapter):
             return self.client_factory(cfg)
         import anthropic
 
-        kw = {"api_key": cfg.api_key, "timeout": cfg.timeout, "max_retries": int(cfg.extra.get("max_retries", 2))}
+        # the router does the retrying (only where it is safe); the SDK must not retry on its own
+        kw = {"api_key": cfg.api_key, "timeout": cfg.timeout, "max_retries": int(cfg.extra.get("max_retries", 0))}
         if cfg.base_url:
             kw["base_url"] = cfg.base_url
         return anthropic.Anthropic(**kw)
@@ -172,9 +194,10 @@ class AnthropicAdapter(ProviderAdapter):
         except anthropic.APIStatusError as e:
             raise _http_error(cfg.name, e.status_code, str(e)) from e
         except anthropic.APITimeoutError as e:
-            raise ProviderError(f"{cfg.name} timeout", code="timeout", retryable=True) from e
+            raise _net_error(cfg.name, httpx.ReadTimeout("timeout")) from e
         except anthropic.APIConnectionError as e:
-            raise ProviderError(f"{cfg.name} connection error", code="network", retryable=True) from e
+            cause = e.__cause__ if isinstance(e.__cause__, httpx.HTTPError) else httpx.ReadError("connection error")
+            raise _net_error(cfg.name, cause) from e
         if resp.stop_reason == "refusal":
             raise ProviderError(f"{cfg.name} declined the request (refusal)", code="refusal", retryable=False)
         text = "".join(b.text for b in resp.content if getattr(b, "type", None) == "text")
@@ -224,12 +247,10 @@ class GeminiAdapter(ProviderAdapter):
             with httpx.Client(timeout=cfg.timeout, transport=self.transport) as c:
                 r = c.post(f"{base}/models/{model_name}:generateContent", json=body,
                            headers={"x-goog-api-key": cfg.api_key or ""})
-        except httpx.TimeoutException as e:
-            raise ProviderError(f"{cfg.name} timeout", code="timeout", retryable=True) from e
         except httpx.HTTPError as e:
-            raise ProviderError(f"{cfg.name} network error: {e}", code="network", retryable=True) from e
+            raise _net_error(cfg.name, e) from e
         if r.status_code != 200:
-            raise _http_error(cfg.name, r.status_code, r.text)
+            raise _http_error(cfg.name, r.status_code, r.text, r.headers.get("retry-after"))
         data = r.json()
         cands = data.get("candidates") or []
         if not cands:
@@ -237,7 +258,7 @@ class GeminiAdapter(ProviderAdapter):
             raise ProviderError(f"{cfg.name} returned no candidates: {fb}", code="blocked", retryable=False)
         parts = (cands[0].get("content") or {}).get("parts") or []
         um = data.get("usageMetadata") or {}
-        return AIResponse(
+        return AIResponse(reasoning_tokens=um.get("thoughtsTokenCount", 0) or 0, usage_reported=bool(um),
             text="".join(p.get("text", "") for p in parts), input_tokens=um.get("promptTokenCount", 0),
             output_tokens=um.get("candidatesTokenCount", 0) + um.get("thoughtsTokenCount", 0),
             model_name=model_name, provider_name=cfg.name, stop_reason=cands[0].get("finishReason"),
@@ -422,8 +443,16 @@ def _gateway_models(c: httpx.Client, cfg: ProviderConfig) -> list[dict]:
                         return None
             return None
 
-        inp, outp, cached = num(m, "input_price", "inputPrice"), num(m, "output_price", "outputPrice"), \
-            num(m, "cache_price", "cached_price")
+        # Atlas Cloud publishes price.actual.{input_price, output_price, cache_price} (price.original = list price
+        # before a discount); older/flat lists put the same keys at the top level
+        price = m.get("price") if isinstance(m.get("price"), dict) else {}
+        actual = price.get("actual") if isinstance(price.get("actual"), dict) else price
+        inp = num(actual, "input_price", "inputPrice") if actual else None
+        outp = num(actual, "output_price", "outputPrice") if actual else None
+        cached = num(actual, "cache_price", "cached_price", "cachePrice") if actual else None
+        if inp is None and outp is None:
+            inp, outp, cached = num(m, "input_price", "inputPrice"), num(m, "output_price", "outputPrice"), \
+                num(m, "cache_price", "cached_price")
         pr = m.get("pricing") if isinstance(m.get("pricing"), dict) else None
         if inp is None and pr:  # OpenRouter style: USD per token as strings -> USD per 1M tokens
             def per_m(k, pr=pr):
@@ -431,9 +460,11 @@ def _gateway_models(c: httpx.Client, cfg: ProviderConfig) -> list[dict]:
                 return None if v is None or v < 0 else round(v * 1_000_000, 6)
             inp, outp, cached = per_m("prompt"), per_m("completion"), per_m("input_cache_read")
         top = m.get("top_provider") if isinstance(m.get("top_provider"), dict) else {}
-        out.append({"id": mid, "display_name": m.get("display_name") or m.get("name"),
-                    "input": inp, "output": outp, "cached": cached, "context_window": m.get("context_length"),
-                    "max_output_tokens": m.get("max_completion_tokens") or top.get("max_completion_tokens"),
+        out.append({"id": mid, "display_name": m.get("display_name") or m.get("displayName") or m.get("name"),
+                    "input": inp, "output": outp, "cached": cached,
+                    "context_window": m.get("context_length") or m.get("contextLength"),
+                    "max_output_tokens": m.get("max_completion_tokens") or m.get("maxCompletionTokens")
+                    or top.get("max_completion_tokens"),
                     "features": m.get("supported_features") or m.get("supported_parameters")})
     key_check = None
     if cfg.api_key and cfg.base_url:

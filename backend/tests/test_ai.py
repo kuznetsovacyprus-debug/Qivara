@@ -65,8 +65,11 @@ def test_fallback_on_provider_5xx(monkeypatch):
     r = router.complete(_req())
     assert r.model_name == "model-1"
     with session_scope() as db:
-        statuses = sorted(u.status for u in db.query(UsageLedger).all())
-    assert statuses == ["failed", "settled"]
+        rows = db.query(UsageLedger).order_by(UsageLedger.created_at).all()
+        statuses = [(u.model_name, u.status, u.attempt) for u in rows]
+    # phase B: a 5xx is retried on the same model (2 retries with backoff), then the fallback takes over
+    assert statuses == [("model-0", "failed", 0), ("model-0", "failed", 1), ("model-0", "failed", 2),
+                        ("model-1", "settled", 0)]
 
 
 def test_all_fail_is_retryable():

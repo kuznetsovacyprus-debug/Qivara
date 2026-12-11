@@ -21,6 +21,11 @@ ATLAS_LIST = {"code": 200, "data": [
     {"model": "minimax/minimax-test", "display_name": "MiniMax Test", "type": "Text", "display_console": True},
     {"model": "qwen/qwen3.5-flash", "display_name": "Qwen3.5 Flash", "type": "Text", "display_console": True,
      "input_price": "0.1", "output_price": "0.4"},
+    # Atlas's current shape: nested actual (discounted) price, camelCase limits
+    {"model": "qwen/qwen3.8-max", "displayName": "Qwen3.8 Max", "type": "Text", "display_console": True,
+     "price": {"original": {"input_price": "2", "output_price": "6"},
+               "actual": {"input_price": "1.4", "output_price": "4.2", "cache_price": "0.14"}},
+     "contextLength": 262144, "maxCompletionTokens": 65536},
 ]}
 
 
@@ -47,7 +52,7 @@ def test_connection_check_records_status_without_keys_or_cost(atlas, monkeypatch
         p = db.get(AIProvider, atlas)
         assert p.connection_status == "unknown" and p.auth_type == "bearer"
         out = registry.check_connection(db, p, transport=_atlas_transport())
-        assert out["connection_status"] == "ok" and out["remote_model_count"] == 3 and out["last_connection_check"]
+        assert out["connection_status"] == "ok" and out["remote_model_count"] == 4 and out["last_connection_check"]
     with session_scope() as db:
         p = db.get(AIProvider, atlas)
         out = registry.check_connection(db, p, transport=_atlas_transport(key_status=401))
@@ -79,6 +84,15 @@ def test_remote_models_and_import_start_disabled(atlas):
         assert glm.price_source == "https://api.atlascloud.ai/api/v1/models" and glm.available
         mm = db.scalar(select(AIModel).where(AIModel.model_name == "minimax/minimax-test"))
         assert mm.input_price_per_mtok == 0 and "NO PRICE" in mm.availability_note and mm.price_source is None
+
+
+def test_atlas_nested_actual_price_and_camelcase_limits(atlas):
+    with session_scope() as db:
+        rep = registry.remote_models(db, db.get(AIProvider, atlas), "3.8", transport=_atlas_transport())
+    m = rep["models"][0]
+    assert m["external_model_id"] == "qwen/qwen3.8-max" and m["priced"] and m["display_name"] == "Qwen3.8 Max"
+    assert (m["input_price_per_million"], m["output_price_per_million"], m["cached_input_price"]) == (1.4, 4.2, 0.14)
+    assert (m["context_window"], m["max_output_tokens"]) == (262144, 65536)
 
 
 def test_router_refuses_unpriced_paid_model(atlas, monkeypatch):

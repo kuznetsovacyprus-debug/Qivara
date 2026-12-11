@@ -16,6 +16,7 @@ from app.models import AIModel, AIProfile, AIProvider, AITaskRoute
 from app.models.ai import TASK_TYPES
 from app.models.base import utcnow
 from app.services import settings_store
+from app.services.ai import registry
 
 DATA = Path(__file__).resolve().parents[3] / "data"
 
@@ -63,14 +64,17 @@ def seed_catalog(db: Session, path: Path | None = None) -> dict:
             row = AIModel(provider_id=prov.id, model_name=m["model_name"], display_name=m.get("display_name"),
                           context_window=m.get("context_window") or 128000,
                           max_output_tokens=m.get("max_output_tokens") or 8192, tier=m.get("tier"),
-                          default_params=m.get("default_params") or {}, enabled=True, **fields)
+                          default_params=m.get("default_params") or {}, enabled=True,
+                          model_family=registry.family_of(m["model_name"], m.get("display_name")), **fields)
             db.add(row)
             db.flush()
+            registry.record_price(db, row, m.get("source") or "catalog " + day, "catalog")
             stats["models_added"] += 1
         elif (row.price_checked_on or "") < day:
             for k, v in fields.items():
                 setattr(row, k, v)
             row.tier = row.tier or m.get("tier")
+            registry.record_price(db, row, m.get("source") or "catalog " + day, "catalog")
             stats["models_repriced"] += 1
         elif not row.reasoning_params and fields["reasoning_params"]:  # new switch in the catalog, admin set none
             row.reasoning_params = fields["reasoning_params"]
@@ -85,7 +89,9 @@ def seed_catalog(db: Session, path: Path | None = None) -> dict:
         row = db.scalar(select(AIProfile).where(AIProfile.name == name))
         if row is None:
             db.add(AIProfile(name=name, title=prof["title"], description=prof.get("description"), routes=routes))
-        elif not row.is_active:
+        else:
+            # the definition follows the catalog even while active: re-applying the profile then gives the owner's
+            # current choice (applying is a separate, explicit step; live routes do not change here)
             row.title, row.description, row.routes = prof["title"], prof.get("description"), routes
         stats["profiles"] += 1
     db.flush()
@@ -94,7 +100,6 @@ def seed_catalog(db: Session, path: Path | None = None) -> dict:
 
 def check_availability(db: Session, transport=None) -> dict:
     """Ask each provider for its model list (no tokens generated, nothing billed) and mark catalog models."""
-    from app.services.ai import registry
     from app.services.ai.providers import list_models
     from app.services.ai.router import _cfg
 
@@ -144,6 +149,7 @@ def check_availability(db: Session, transport=None) -> dict:
                 if r.get("max_output_tokens"):
                     m.max_output_tokens = int(r["max_output_tokens"])
                 m.price_source, m.price_checked_on = cfg.extra["public_models_url"], now.date().isoformat()
+                registry.record_price(db, m, cfg.extra["public_models_url"], "availability-check")
                 if changed:
                     entry.setdefault("repriced", []).append(m.model_name)
             if entry["ok"]:

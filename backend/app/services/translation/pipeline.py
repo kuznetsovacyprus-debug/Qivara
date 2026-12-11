@@ -20,7 +20,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.db import session_scope
-from app.core.errors import BudgetExceeded, FactoryError, ValidationFailed
+from app.core.errors import AIHeld, BudgetExceeded, FactoryError, ValidationFailed
 from app.core.logging import get_logger
 from app.models import (
     AnalysisRun,
@@ -291,7 +291,8 @@ def restore_ids(text: str, back: dict[str, str]) -> str:
     return _BID_OUT.sub(rep, text or "")
 
 
-def _call(task: str, system: str, user: str, ch: SourceChapter, locale: str, job_id, version: str, max_tokens: int):
+def _call(task: str, system: str, user: str, ch: SourceChapter, locale: str, job_id, version: str, max_tokens: int,
+          use_cache: bool = True):
     from app.services.ai import router
     from app.services.ai.base import AIMessage, AIRequest
 
@@ -299,7 +300,7 @@ def _call(task: str, system: str, user: str, ch: SourceChapter, locale: str, job
     resp = router.complete(AIRequest(task_type=task, system=system, json_mode=True,
                                      messages=[AIMessage("user", user)], max_output_tokens=max_tokens,
                                      novel_id=ch.novel_id, chapter_id=ch.id, locale=locale, job_id=job_id,
-                                     prompt_version=version))
+                                     prompt_version=version, use_cache=use_cache))
     resp.text = restore_ids(resp.text, back)
     return resp
 
@@ -443,7 +444,7 @@ def translate_chapter(chapter_id, locale: str, job_id=None, force: bool = False)
         if not reused:
             try:
                 resp = _call(f"translation_{locale}", SYSTEM_TRANSLATE.format(style=STYLE[locale]), user, ch, locale,
-                             job_id, PROMPT_VERSION, _max_tokens(source))
+                             job_id, PROMPT_VERSION, _max_tokens(source), use_cache=not force)
             except FactoryError as e:
                 _fail(chapter_id, locale, e)
                 raise
@@ -559,6 +560,13 @@ def _fail(chapter_id, locale: str, e: FactoryError, keep_status: bool = False) -
         ct = row(db, db.get(SourceChapter, chapter_id), locale)
         if isinstance(e, BudgetExceeded):
             ct.status, ct.reason = "paused", "budget limit reached"
+        elif isinstance(e, AIHeld):
+            ct.reason = f"{e.code}: waiting in the queue"
+            if not keep_status:
+                ct.status = "analyzed"
+        elif e.code == "outcome_unknown":
+            ct.status, ct.reason = "review_required", ("AI request outcome unknown after timeout (may be billed); "
+                                                       "settle it in AI Operations, then retry")
         elif getattr(e, "retryable", False):
             ct.reason = f"{e.code}: will retry"
             if not keep_status:

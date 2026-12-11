@@ -16,7 +16,7 @@ from datetime import timedelta
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from app.core.errors import BudgetExceeded, FactoryError
+from app.core.errors import AIHeld, BudgetExceeded, FactoryError
 from app.core.logging import get_logger
 from app.models import DiscoveryCandidate, DramaAdaptation, Novel
 from app.models.base import utcnow
@@ -106,7 +106,7 @@ def r_ai(db: Session, d: DramaAdaptation) -> dict | None:
                                          messages=[AIMessage("user", user)], max_output_tokens=600,
                                          prompt_version=PROMPT_VERSION))
         data = _json(resp.text)
-    except BudgetExceeded:
+    except (BudgetExceeded, AIHeld):
         raise
     except FactoryError as e:
         return {"outcome": "error", "error": f"{e.code}: {str(e)[:200]}"}

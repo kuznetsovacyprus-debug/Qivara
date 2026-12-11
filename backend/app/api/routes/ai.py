@@ -15,7 +15,7 @@ from app.core.crypto import encrypt, mask
 from app.core.db import get_db
 from app.core.errors import BudgetExceeded, ProviderError
 from app.models import AIModel, AIProvider, AITaskRoute, Budget, UsageLedger
-from app.models.ai import AUTH_TYPES, BUDGET_SCOPES, PROVIDER_KINDS, TASK_TYPES
+from app.models.ai import AUTH_TYPES, BENCHMARK_STATUSES, BUDGET_SCOPES, PROVIDER_KINDS, TASK_TYPES
 from app.services import audit
 from app.services.ai import budget as budget_svc
 from app.services.ai import registry
@@ -168,6 +168,11 @@ class ModelIn(BaseModel):
     max_output_tokens: int = 8192
     default_params: dict = {}
     enabled: bool = True
+    model_family: str | None = None
+    reasoning_price_per_mtok: Decimal | None = None
+    supported_features: list = []
+    supported_languages: list = []
+    benchmark_status: str = "untested"
 
 
 def model_out(m: AIModel) -> dict:
@@ -180,7 +185,10 @@ def model_out(m: AIModel) -> dict:
             "price_source": m.price_source, "price_checked_on": m.price_checked_on, "tier": m.tier,
             "reasoning_params": m.reasoning_params or {},
             "available": m.available, "availability_note": m.availability_note,
-            "availability_checked_at": m.availability_checked_at.isoformat() if m.availability_checked_at else None}
+            "availability_checked_at": m.availability_checked_at.isoformat() if m.availability_checked_at else None,
+            "model_family": m.model_family, "supported_features": m.supported_features or [],
+            "supported_languages": m.supported_languages or [], "benchmark_status": m.benchmark_status,
+            "reasoning_price_per_mtok": float(m.reasoning_price_per_mtok) if m.reasoning_price_per_mtok is not None else None}
 
 
 @router.get("/models")
@@ -192,9 +200,12 @@ def models(actor: Actor = Depends(viewer), db: Session = Depends(get_db)):
 def create_model(body: ModelIn, actor: Actor = Depends(admin), db: Session = Depends(get_db)):
     if db.get(AIProvider, body.provider_id) is None:
         raise HTTPException(404, "Provider not found")
-    m = AIModel(**body.model_dump())
+    if body.benchmark_status not in BENCHMARK_STATUSES:
+        raise HTTPException(400, f"benchmark_status must be one of {BENCHMARK_STATUSES}")
+    m = AIModel(**body.model_dump(), price_source="manual", price_checked_on=date.today().isoformat())
     db.add(m)
     db.flush()
+    registry.record_price(db, m, "manual", actor.label)
     audit.record(db, actor, "ai.model_created", "ai_model", m.id, {"model": m.model_name})
     db.commit()
     return model_out(m)
@@ -213,9 +224,15 @@ def update_model(mid: uuid.UUID, body: dict, actor: Actor = Depends(admin), db: 
     if m.enabled and not (p.is_mock or p.kind == "mock") and registry.unpriced(m):
         db.rollback()
         raise HTTPException(400, "Enter the model's input/output prices (from the provider) before enabling it")
-    if {"input_price_per_mtok", "output_price_per_mtok", "cached_input_price_per_mtok", "price_rules"} & set(body) \
-            and "price_checked_on" not in body:
-        m.price_checked_on = date.today().isoformat()  # a manual price edit is newer than the catalog file
+    if m.benchmark_status not in BENCHMARK_STATUSES:
+        db.rollback()
+        raise HTTPException(400, f"benchmark_status must be one of {BENCHMARK_STATUSES}")
+    if {"input_price_per_mtok", "output_price_per_mtok", "cached_input_price_per_mtok", "price_rules",
+            "reasoning_price_per_mtok"} & set(body):
+        if "price_checked_on" not in body:
+            m.price_checked_on = date.today().isoformat()  # a manual price edit is newer than the catalog file
+        m.price_source = "manual"
+        registry.record_price(db, m, "manual", actor.label)
     audit.record(db, actor, "ai.model_updated", "ai_model", m.id, {k: str(v) for k, v in body.items() if k in allowed})
     db.commit()
     return model_out(m)

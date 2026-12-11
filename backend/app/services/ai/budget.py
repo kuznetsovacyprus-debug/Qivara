@@ -1,6 +1,6 @@
 """Budget checks with reservation. Reservations are serialized with a Postgres advisory lock so two workers
 cannot both pass a limit check that only one of them fits into."""
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 
 from sqlalchemy import func, select, text
@@ -26,12 +26,15 @@ def period_start(db: Session, period: str, now: datetime | None = None) -> datet
 
 
 def applicable_budgets(db: Session, *, currency: str, novel_id=None, locale=None, task_type=None,
-                       provider_name=None) -> list[Budget]:
+                       provider_name=None, model_id=None, chapter_id=None, purpose=None) -> list[Budget]:
     rows = db.scalars(select(Budget).where(Budget.enabled.is_(True), Budget.currency == currency)).all()
     out = []
     for b in rows:
         if b.scope == "global" \
                 or (b.scope == "provider" and provider_name and b.scope_value == provider_name) \
+                or (b.scope == "model" and model_id and b.scope_value == str(model_id)) \
+                or (b.scope == "chapter" and chapter_id and b.scope_value == str(chapter_id)) \
+                or (b.scope == "purpose" and purpose and b.scope_value == purpose) \
                 or (b.scope == "novel" and novel_id and b.scope_value == str(novel_id)) \
                 or (b.scope == "locale" and locale and b.scope_value == locale) \
                 or (b.scope == "task_type" and task_type and b.scope_value == task_type):
@@ -42,12 +45,18 @@ def applicable_budgets(db: Session, *, currency: str, novel_id=None, locale=None
 def spent(db: Session, b: Budget) -> Decimal:
     q = select(func.coalesce(func.sum(
         func.coalesce(UsageLedger.actual_cost, UsageLedger.estimated_cost)), 0)).where(
-        UsageLedger.currency == b.currency, UsageLedger.status.in_(("reserved", "settled")))
+        UsageLedger.currency == b.currency, UsageLedger.status.in_(("reserved", "settled", "unknown")))
     start = period_start(db, b.period)
     if start is not None:
         q = q.where(UsageLedger.created_at >= start)
     if b.scope == "provider":
         q = q.where(UsageLedger.provider_name == b.scope_value)
+    elif b.scope == "model":
+        q = q.where(UsageLedger.model_id == b.scope_value)
+    elif b.scope == "chapter":
+        q = q.where(UsageLedger.chapter_id == b.scope_value)
+    elif b.scope == "purpose":
+        q = q.where(UsageLedger.purpose == b.scope_value)
     elif b.scope == "novel":
         q = q.where(UsageLedger.novel_id == b.scope_value)
     elif b.scope == "locale":
@@ -57,12 +66,26 @@ def spent(db: Session, b: Budget) -> Decimal:
     return Decimal(db.scalar(q) or 0)
 
 
-def reserve(db: Session, ledger: UsageLedger) -> None:
-    """Check every applicable budget, then insert the reservation row. Caller commits."""
+def reserve(db: Session, ledger: UsageLedger, dedup_minutes: int = 0) -> None:
+    """Check every applicable budget (and, for paid calls, that the identical request is not already in flight or
+    of unknown outcome), then insert the reservation row - all under one advisory lock. Caller commits."""
     db.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": BUDGET_LOCK_KEY})
+    if dedup_minutes and ledger.idempotency_key:
+        dup = db.scalar(select(UsageLedger).where(
+            UsageLedger.idempotency_key == ledger.idempotency_key,
+            ((UsageLedger.status == "reserved") & (UsageLedger.created_at >= utcnow() - timedelta(minutes=dedup_minutes)))
+            | (UsageLedger.status == "unknown")).limit(1))
+        if dup is not None:
+            from app.core.errors import ProviderError
+
+            what = "is still in flight" if dup.status == "reserved" else "has an unknown outcome (may be billed)"
+            raise ProviderError(f"The identical paid request {what} (ledger {dup.id}); not sent again",
+                                code="duplicate_request", retryable=dup.status == "reserved",
+                                details={"ledger_id": str(dup.id)})
     est = Decimal(ledger.estimated_cost)
     for b in applicable_budgets(db, currency=ledger.currency, novel_id=ledger.novel_id, locale=ledger.locale,
-                                task_type=ledger.task_type, provider_name=ledger.provider_name):
+                                task_type=ledger.task_type, provider_name=ledger.provider_name,
+                                model_id=ledger.model_id, chapter_id=ledger.chapter_id, purpose=ledger.purpose):
         used = spent(db, b)
         if used + est > b.limit_amount:
             start = period_start(db, b.period)

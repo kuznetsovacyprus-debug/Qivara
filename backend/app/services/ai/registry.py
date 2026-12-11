@@ -13,6 +13,7 @@ Everything here is free: it reads the provider's own model list (no tokens gener
 The owner's rule of 2026-12-11: new models are connected through the Atlas Cloud key, so Atlas Cloud is the
 default provider for imports. Other providers (OpenRouter, any OpenAI-compatible API) stay possible.
 """
+import json
 from datetime import datetime
 from decimal import Decimal
 
@@ -20,7 +21,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.errors import FactoryError, ValidationFailed
-from app.models import AIModel, AIProvider
+from app.models import AIModel, AIModelPrice, AIProvider
 from app.models.base import utcnow
 
 PRESETS = [
@@ -155,8 +156,13 @@ def import_models(db: Session, p: AIProvider, external_ids: list[str], by: str, 
                     price_source=source if priced else None, price_checked_on=now.date().isoformat() if priced else None,
                     available=True, availability_checked_at=now,
                     availability_note=(f"imported from the provider's list by {by}; disabled until reviewed and benchmarked"
-                                       + ("" if priced else "; NO PRICE in the provider's list: enter prices before enabling")))
+                                       + ("" if priced else "; NO PRICE in the provider's list: enter prices before enabling")),
+                    model_family=family_of(rid, r.get("display_name")),
+                    supported_features=list(r.get("features") or []) if isinstance(r.get("features"), list) else [],
+                    benchmark_status="untested")
         db.add(m)
+        if priced:
+            record_price(db, m, source, by)
         report["imported"].append(rid)
         if not priced:
             report["unpriced"].append(rid)
@@ -167,3 +173,53 @@ def import_models(db: Session, p: AIProvider, external_ids: list[str], by: str, 
 def unpriced(m: AIModel) -> bool:
     """A paid model whose cost cannot be reserved: no input and no output price."""
     return not (m.input_price_per_mtok or 0) and not (m.output_price_per_mtok or 0) and not (m.price_rules or {}).get("per_image")
+
+
+FAMILIES = (("deepseek", "deepseek"), ("qwen", "qwen"), ("glm", "glm"), ("minimax", "minimax"), ("kimi", "kimi"),
+            ("moonshot", "kimi"), ("mistral", "mistral"), ("gemini", "gemini"), ("gpt", "gpt"), ("claude", "claude"),
+            ("llama", "llama"))
+
+
+def family_of(model_id: str, display_name: str | None = None) -> str | None:
+    """Family only where the provider's own id or name says it; otherwise None (set by a person)."""
+    hay = f"{model_id} {display_name or ''}".lower()
+    for needle, fam in FAMILIES:
+        if needle in hay:
+            return fam
+    return None
+
+
+def _price_tuple(m) -> tuple:
+    def d(x):
+        return None if x is None else Decimal(str(x)).quantize(Decimal("0.000001"))
+    rules = {k: v for k, v in (m.price_rules or {}).items() if k != "match_names"}
+    return (d(m.input_price_per_mtok or 0), d(m.output_price_per_mtok or 0), d(m.cached_input_price_per_mtok),
+            d(m.reasoning_price_per_mtok), m.currency, json.dumps(rules, sort_keys=True))
+
+
+def record_price(db: Session, m: AIModel, source: str | None, by: str | None) -> AIModelPrice | None:
+    """Append a price-history row when the model's tariff differs from the last recorded one."""
+    db.flush()
+    last = db.scalar(select(AIModelPrice).where(AIModelPrice.model_id == m.id)
+                     .order_by(AIModelPrice.recorded_at.desc()).limit(1))
+    if last is not None and _price_tuple(last) == _price_tuple(m):
+        return None
+    row = AIModelPrice(model_id=m.id, currency=m.currency, input_price_per_mtok=m.input_price_per_mtok or 0,
+                       output_price_per_mtok=m.output_price_per_mtok or 0,
+                       cached_input_price_per_mtok=m.cached_input_price_per_mtok,
+                       reasoning_price_per_mtok=m.reasoning_price_per_mtok,
+                       price_rules={k: v for k, v in (m.price_rules or {}).items() if k != "match_names"},
+                       source=(source or m.price_source or "manual")[:500], recorded_at=utcnow(), recorded_by=by)
+    db.add(row)
+    db.flush()
+    return row
+
+
+def price_history(db: Session, model_id) -> list[dict]:
+    rows = db.scalars(select(AIModelPrice).where(AIModelPrice.model_id == model_id)
+                      .order_by(AIModelPrice.recorded_at.desc())).all()
+    f = lambda x: None if x is None else float(x)  # noqa: E731
+    return [{"id": str(r.id), "recorded_at": r.recorded_at.isoformat(), "recorded_by": r.recorded_by, "source": r.source,
+             "currency": r.currency, "input": f(r.input_price_per_mtok), "output": f(r.output_price_per_mtok),
+             "cached": f(r.cached_input_price_per_mtok), "reasoning": f(r.reasoning_price_per_mtok),
+             "price_rules": r.price_rules or {}} for r in rows]

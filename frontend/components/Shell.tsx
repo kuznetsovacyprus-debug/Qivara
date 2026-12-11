@@ -7,7 +7,7 @@ import { useT } from "@/lib/i18n";
 
 const NAV = [
   ["/", "dashboard"], ["/novels", "novels"], ["/sources", "sources"], ["/imports", "imports"], ["/discovery", "discovery"], ["/dramas", "dramas"], ["/qdrama", "qd_catalog"], ["/adaptation", "adaptation"], ["/adaptations", "adaptations"], ["/adaptations/discovery", "drama_discovery"], ["/illustration", "illustration"], ["/edition", "edition"], ["/reports", "reports"], ["/jobs", "jobs"],
-  ["/ai", "ai"], ["/ai/lab", "ai_lab"], ["/ai/benchmarks", "benchmark_lab"], ["/costs", "costs"], ["/settings", "settings"],
+  ["/ai", "ai"], ["/ai/lab", "ai_lab"], ["/ai/benchmarks", "benchmark_lab"], ["/ai/operations", "ai_ops"], ["/costs", "costs"], ["/settings", "settings"],
 ];
 
 export default function Shell({ children }: { children: React.ReactNode }) {

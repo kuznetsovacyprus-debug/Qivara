@@ -20,7 +20,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.db import session_scope
-from app.core.errors import BudgetExceeded, FactoryError, ProviderError, ValidationFailed
+from app.core.errors import AIHeld, BudgetExceeded, FactoryError, ProviderError, ValidationFailed
 from app.models import AIModel, BenchmarkResult, BenchmarkRun, SourceChapter
 from app.models.base import utcnow
 from app.services.ai.base import AIMessage, AIRequest
@@ -171,7 +171,8 @@ def _call(model_id, task: str, system: str, user: str, locale: str, chapter_id, 
     resp = router.complete_with_model(model_id, AIRequest(task_type=task, system=system, json_mode=True,
                                                           messages=[AIMessage("user", user)], max_output_tokens=max_tokens,
                                                           chapter_id=chapter_id, locale=locale,
-                                                          prompt_version="bench:" + task + stage, reasoning=reasoning),
+                                                          prompt_version="bench:" + task + stage, reasoning=reasoning,
+                                                          use_cache=False),  # each run measures a fresh answer
                                        purpose="benchmark")
     resp.text = restore_ids(resp.text, back)
     return resp, int((time.monotonic() - t0) * 1000)
@@ -222,12 +223,15 @@ def run(run_id) -> dict:
                     outputs[mid] = res["final"]
             if judge_id and outputs:
                 total += _judge(run_id, judge_id, s, loc, outputs)
-    except BudgetExceeded as e:
+    except (BudgetExceeded, AIHeld) as e:
+        # stopped, not resumed later: a restart would pay again for the models already done
+        reason = "budget" if isinstance(e, BudgetExceeded) else e.code
         with session_scope() as db:
             r = db.get(BenchmarkRun, run_id)
-            r.status, r.error, r.actual_cost = "failed", f"budget limit reached: {e}", total
+            r.status, r.actual_cost = "failed", total
+            r.error = f"budget limit reached: {e}" if reason == "budget" else f"stopped by {e.code}: {e}"
             r.summary = summarize(db, r)
-        return {"status": "failed", "reason": "budget"}
+        return {"status": "failed", "reason": reason}
     with session_scope() as db:
         r = db.get(BenchmarkRun, run_id)
         r.status, r.actual_cost = "completed", total
@@ -301,7 +305,7 @@ def _run_model(run_id, mid, s, loc, user, mentions, ids, include_edit, reasoning
             edited = _parse(resp.text, ids)
             # a partial edit keeps the draft for the blocks it left out
             final = {**draft, **{k: v for k, v in edited.items() if v.strip()}}
-    except BudgetExceeded:
+    except (BudgetExceeded, AIHeld):
         raise
     except FactoryError as e:
         err = f"{e.code}: {str(e)[:300]}"
@@ -354,7 +358,7 @@ def _judge(run_id, judge_id, s, loc, outputs: dict) -> Decimal:
     try:
         resp, _ = _call(judge_id, "qa", SYSTEM_JUDGE.format(lang="Russian" if loc == "ru" else "English"), user, loc,
                         s["chapter_id"], 6000 + 1000 * len(outputs))
-    except BudgetExceeded:
+    except (BudgetExceeded, AIHeld):
         raise
     except FactoryError as e:
         _judge_error(run_id, s, loc, letters, f"{e.code}: {str(e)[:200]}")

@@ -25,6 +25,7 @@ class AIRequest:
     operation: str = "chat"  # chat | embed | image
     inputs: list[str] = field(default_factory=list)  # embed: texts; image: one prompt per image
     image_size: str | None = None  # image: e.g. "1536x1024"
+    use_cache: bool = True  # an identical settled request may be answered from the response cache
 
 
 @dataclass
@@ -44,6 +45,9 @@ class AIResponse:
     embeddings: list | None = None  # embed: one vector per input
     images: list | None = None  # image: PNG/JPEG bytes per prompt
     units: int = 0  # image: number of images billed
+    reasoning_tokens: int = 0  # thinking tokens, as reported by the provider (part of output for most APIs)
+    usage_reported: bool = True  # False when the provider sent no usage: cost then rests on our estimate
+    from_cache: bool = False  # answered from the response cache: nothing sent, nothing billed
 
 
 @dataclass

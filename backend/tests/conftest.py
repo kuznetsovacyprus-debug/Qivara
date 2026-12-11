@@ -44,7 +44,11 @@ def _clean():
     get_redis().flushdb()
     clear_mock_responders()
     _offline_metadata_sources()
+    from app.services.ai import router as ai_router
+
+    real_sleep, ai_router._sleep = ai_router._sleep, lambda s: None  # backoff without waiting in tests
     yield
+    ai_router._sleep = real_sleep
 
 
 def _offline_metadata_sources():

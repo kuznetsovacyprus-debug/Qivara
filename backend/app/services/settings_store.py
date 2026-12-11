@@ -46,6 +46,16 @@ DEFAULTS: dict[str, object] = {
     "glossary_auto_lock_confidence": 0.9,  # minimum entity confidence for automatic locking
     "ai_active_profile": None,  # economy | balanced | premium, set when a profile is applied
     "ai_last_availability": None,  # last free availability check (model lists), no secrets
+    # Translation Lab phase B: runtime controls, enforced in the AI Router (not only in the admin)
+    "ai_kill_switch": False,  # True = no paid AI call leaves the server; queued jobs wait, nothing is lost
+    "ai_paused": False,  # True = no new AI request is sent (mock included); queued jobs keep their place
+    "ai_max_retries": 2,  # retries of the same model after a retry-safe error (429, 5xx, connection not made)
+    "ai_backoff_base_seconds": 2,  # exponential backoff: base * 2^n, capped, honouring Retry-After
+    "ai_backoff_max_seconds": 30,
+    "ai_circuit_failure_threshold": 5,  # consecutive failures of a model before its circuit opens
+    "ai_circuit_cooldown_seconds": 300,  # an open circuit lets one trial call through after this
+    "ai_inflight_dedup_minutes": 30,  # an identical paid request still in flight is not sent again
+    "ai_response_cache_hours": 72,  # an identical settled request gets the stored answer (no second payment)
     # ---- Qivara Core: adaptation matching (Factory <-> Drama)
     "matching_auto_confirm_threshold": 0.9,  # auto-confirm only with strong evidence AND confidence >= this
     "matching_candidate_threshold": 0.35,  # below: no link is recorded

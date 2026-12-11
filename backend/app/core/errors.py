@@ -37,6 +37,12 @@ class ProviderError(FactoryError):
     code = "provider_error"
 
 
+class AIHeld(FactoryError):
+    """AI calls are paused or stopped by the kill switch: the job waits in the queue, no attempt is used."""
+
+    retryable = True
+
+
 class LiveCallsDisabled(FactoryError):
     code = "ai_live_calls_disabled"
 

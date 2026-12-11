@@ -157,9 +157,13 @@ def test_fallback_and_ledger_detail(seeded):
                                         prompt_version="sum-1"))
     assert resp.text == "ok"
     with session_scope() as db:
-        rows = db.scalars(select(UsageLedger).order_by(UsageLedger.fallback_index)).all()
-        assert [(x.status, x.fallback_index, x.purpose) for x in rows] == [("failed", 0, "production"), ("settled", 1, "production")]
-        assert rows[1].cached_input_tokens == 0 and rows[1].actual_cost > 0
+        rows = db.scalars(select(UsageLedger).order_by(UsageLedger.fallback_index, UsageLedger.attempt)).all()
+        assert [(x.status, x.fallback_index, x.attempt, x.purpose) for x in rows] == [
+            ("failed", 0, 0, "production"), ("failed", 0, 1, "production"), ("failed", 0, 2, "production"),
+            ("settled", 1, 0, "production")]  # phase B: retries of the same model are rows of their own
+        assert rows[1].first_attempt_id == rows[0].id and rows[1].error_type == "http_503"
+        assert rows[-1].cached_input_tokens == 0 and rows[-1].actual_cost > 0  # price snapshot on every row
+        assert rows[-1].price_snapshot["input"] and rows[-1].price_snapshot["output"]
         pv = db.scalar(select(AIPromptVersion).where(AIPromptVersion.task_type == "summary"))
         assert pv.prompt_version == "sum-1" and pv.system_text == "sys v1" and pv.uses == 1
 

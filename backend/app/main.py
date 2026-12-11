@@ -11,6 +11,7 @@ from app.api.routes import (
     admin,
     ai,
     ai_lab,
+    ai_ops,
     auth,
     core,
     discovery,
@@ -79,7 +80,7 @@ def create_app() -> FastAPI:
         log.exception("unhandled_error", error=str(exc))
         return JSONResponse({"detail": "Internal error", "correlation_id": correlation_id_var.get()}, status_code=500)
 
-    for r in (system, auth, admin, jobs, ai, ai_lab, sources, novels, imports, discovery, knowledge, translation,
+    for r in (system, auth, admin, jobs, ai, ai_lab, ai_ops, sources, novels, imports, discovery, knowledge, translation,
               drama, core, adaptation, illustration, edition):
         app.include_router(r.router)
     app.include_router(core.public)

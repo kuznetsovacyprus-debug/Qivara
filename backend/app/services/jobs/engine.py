@@ -21,7 +21,7 @@ from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
 from app.core.db import session_scope
-from app.core.errors import BudgetExceeded, FactoryError, JobCancelled
+from app.core.errors import AIHeld, BudgetExceeded, FactoryError, JobCancelled
 from app.core.logging import correlation_id_var, get_logger
 from app.models import Job, JobEvent
 from app.models.base import utcnow
@@ -29,6 +29,7 @@ from app.models.base import utcnow
 log = get_logger(__name__)
 
 DEFAULT_LEASE_SECONDS = 300
+AI_HOLD_RECHECK_SECONDS = 60  # a job held by AI Pause / kill switch is looked at again after this
 
 
 class JobPaused(Exception):
@@ -244,6 +245,12 @@ def _finish_failure(job_id, worker_id: str, exc: Exception) -> str:
         job = db.get(Job, job_id)
         job.lease_owner, job.lease_expires_at = None, None
         job.last_error, job.last_error_code = f"{exc}"[:4000], code
+        if isinstance(exc, AIHeld):
+            # Pause / kill switch: the job keeps its place, the attempt is not counted, nothing is lost
+            job.status, job.next_run_at = "queued", utcnow() + timedelta(seconds=AI_HOLD_RECHECK_SECONDS)
+            job.attempts = max(job.attempts - 1, 0)
+            _event(db, job_id, "held_ai", str(exc), level="warning", code=code)
+            return "held"
         if isinstance(exc, BudgetExceeded):
             job.status = "paused"
             _event(db, job_id, "paused_budget", str(exc), level="warning")

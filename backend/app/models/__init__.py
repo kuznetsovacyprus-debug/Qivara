@@ -10,10 +10,14 @@ from app.models.adaptation import (  # noqa: E402
     SignalObservation,
 )
 from app.models.ai import (  # noqa: E402
+    AICircuit,
+    AIEvent,
     AIModel,
+    AIModelPrice,
     AIProfile,
     AIPromptVersion,
     AIProvider,
+    AIResponseCache,
     AITaskRoute,
     BenchmarkResult,
     BenchmarkRun,
@@ -93,6 +97,7 @@ from app.models.sources import (
 from app.models.translation import ChapterTranslation, ParagraphAlignment, TranslationRevision  # noqa: E402
 
 __all__ = [
+    "AICircuit", "AIEvent", "AIModelPrice", "AIResponseCache",
     "AdaptationLink", "Author", "DramaDemandDaily", "DramaImportCandidate", "ExternalId", "MatchingUsage",
     "MetadataCache", "RegistryTitle", "Work", "WorkLocalization", "WorkSubscription",
     "Drama", "DramaImportJob", "DramaNovelLink", "Episode", "ProviderCheckResult", "ProviderCheckRun",

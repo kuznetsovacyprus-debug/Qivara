@@ -18,7 +18,8 @@ TASK_TYPES = (
 REASONING_MODES = ("default", "off", "on")
 AUTH_TYPES = ("bearer", "x-api-key", "x-goog-api-key", "none")
 CONNECTION_STATUSES = ("unknown", "ok", "no_key", "key_rejected", "error", "disabled")
-BUDGET_SCOPES = ("global", "provider", "novel", "locale", "task_type")
+BUDGET_SCOPES = ("global", "provider", "model", "novel", "chapter", "locale", "task_type", "purpose")
+BENCHMARK_STATUSES = ("untested", "testing", "passed", "failed")
 
 
 class AIProvider(UUIDPk, Timestamps, Base):
@@ -70,6 +71,12 @@ class AIModel(UUIDPk, Timestamps, Base):
     available: Mapped[bool | None] = mapped_column(Boolean)  # from the provider's model list; None = unchecked
     availability_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     availability_note: Mapped[str | None] = mapped_column(String(500))
+    # Model Registry (Translation Lab phase B). Facts only from the provider or a person, never guessed.
+    model_family: Mapped[str | None] = mapped_column(String(40))  # qwen, deepseek, glm, minimax, kimi, ...
+    reasoning_price_per_mtok: Mapped[Decimal | None] = mapped_column(Numeric(14, 6))  # None = billed as output
+    supported_features: Mapped[list] = mapped_column(JSONB, default=list, server_default="[]")
+    supported_languages: Mapped[list] = mapped_column(JSONB, default=list, server_default="[]")
+    benchmark_status: Mapped[str] = mapped_column(String(15), default="untested", server_default="untested")
 
 
 class AITaskRoute(UUIDPk, Timestamps, Base):
@@ -133,6 +140,17 @@ class UsageLedger(UUIDPk, Base):
     fallback_index: Mapped[int | None] = mapped_column(Integer)  # 0 = primary model of the route
     purpose: Mapped[str | None] = mapped_column(String(20))  # production | benchmark | test
     error: Mapped[str | None] = mapped_column(Text)
+    # phase B: price in force for this call, attempts, error class, outcome, duplicate protection
+    price_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))  # ai_model_prices row in force
+    price_snapshot: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
+    reasoning_tokens: Mapped[int | None] = mapped_column(Integer)
+    attempt: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # 0 = first try of this model
+    first_attempt_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))  # retries point at the first row
+    error_type: Mapped[str | None] = mapped_column(String(40))
+    # provider_usage = confirmed by the provider's usage report; estimate = no usage reported (cost is our estimate)
+    cost_basis: Mapped[str | None] = mapped_column(String(20))
+    idempotency_key: Mapped[str | None] = mapped_column(String(64), index=True)
+    resolved_by: Mapped[str | None] = mapped_column(String(320))  # who settled an "unknown" outcome
 
 
 class Notification(UUIDPk, Base):
@@ -227,3 +245,68 @@ class BenchmarkResult(UUIDPk, Base):
     latency_ms: Mapped[int] = mapped_column(Integer, default=0)
     error: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class AIModelPrice(UUIDPk, Base):
+    """Price history: one row per change of a model's tariff. Calls record the row in force (usage_ledger.price_id)."""
+
+    __tablename__ = "ai_model_prices"
+    __table_args__ = (Index("ix_ai_model_prices_model", "model_id", "recorded_at"),)
+    model_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("ai_models.id", ondelete="CASCADE"))
+    currency: Mapped[str] = mapped_column(String(3), default="USD")
+    input_price_per_mtok: Mapped[Decimal] = mapped_column(Numeric(14, 6))
+    output_price_per_mtok: Mapped[Decimal] = mapped_column(Numeric(14, 6))
+    cached_input_price_per_mtok: Mapped[Decimal | None] = mapped_column(Numeric(14, 6))
+    reasoning_price_per_mtok: Mapped[Decimal | None] = mapped_column(Numeric(14, 6))
+    price_rules: Mapped[dict] = mapped_column(JSONB, default=dict)
+    source: Mapped[str | None] = mapped_column(String(500))  # provider list URL, catalog file or "manual"
+    recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    recorded_by: Mapped[str | None] = mapped_column(String(320))
+
+
+class AICircuit(Base):
+    """Circuit breaker per provider ("provider:<name>") and per model ("model:<id>"), shared by all workers."""
+
+    __tablename__ = "ai_circuits"
+    key: Mapped[str] = mapped_column(String(200), primary_key=True)
+    state: Mapped[str] = mapped_column(String(10), default="closed")  # closed | open | half_open
+    consecutive_failures: Mapped[int] = mapped_column(Integer, default=0)
+    opened_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    open_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_error: Mapped[str | None] = mapped_column(String(500))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class AIEvent(UUIDPk, Base):
+    """AI error and stop journal: retries, fallbacks, circuit changes, holds (pause / kill switch), budget refusals,
+    unknown outcomes, duplicate blocks. Never contains keys or prompt text."""
+
+    __tablename__ = "ai_events"
+    __table_args__ = (Index("ix_ai_events_created", "created_at"),)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    kind: Mapped[str] = mapped_column(String(30))
+    severity: Mapped[str] = mapped_column(String(10), default="info")  # info | warning | critical
+    provider_name: Mapped[str | None] = mapped_column(String(100))
+    model_name: Mapped[str | None] = mapped_column(String(200))
+    task_type: Mapped[str | None] = mapped_column(String(40))
+    novel_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    chapter_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    locale: Mapped[str | None] = mapped_column(String(5))
+    job_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    ledger_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    message: Mapped[str] = mapped_column(Text)
+    details: Mapped[dict] = mapped_column(JSONB, default=dict)
+
+
+class AIResponseCache(Base):
+    """Result of a settled paid call, keyed by its idempotency key: a repeat of exactly the same request (e.g. a job
+    restarted after the call but before its result was saved) gets the stored answer instead of a second payment."""
+
+    __tablename__ = "ai_response_cache"
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    ledger_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    model_name: Mapped[str] = mapped_column(String(200))
+    provider_name: Mapped[str] = mapped_column(String(100))
+    text: Mapped[str] = mapped_column(Text)
+    meta: Mapped[dict] = mapped_column(JSONB, default=dict)  # tokens, stop_reason

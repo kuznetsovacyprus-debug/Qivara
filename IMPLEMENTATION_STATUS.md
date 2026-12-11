@@ -647,5 +647,38 @@ approved by the owner 2026-12-11 21:06 UTC. Owner rule: all new models are conne
   `POST /api/ai/providers/{id}/import-models`. CLI: `ai-remote-models [--provider] [--match glm,minimax]`,
   `ai-import-models --ids ...`. Admin /ai: provider status and check button, provider model list with import,
   model enable switch; /costs: provider budgets. Tests: tests/test_provider_registry.py.
-- Next: phase B (model families, price history, reasoning tokens, retries with backoff and circuit breaker,
-  kill switch and pause in the admin, budgets per model / chapter / Translation Lab).
+- **Phase B — tariffs, cost accounting, budgets, protection: done** (owner accepted phase A 2026-12-11 21:31 UTC
+  and set the phase B requirements). Migration 0019:
+  - `ai_model_prices`: price history; a row on every tariff change (catalog, provider list, import, manual edit);
+    backfilled with current prices. Every ledger row stores `price_id` and a `price_snapshot` (list and effective
+    prices) of the tariff in force at the call.
+  - `ai_models`: model_family (only from the provider's id/name), reasoning_price_per_mtok, supported_features,
+    supported_languages, benchmark_status.
+  - `usage_ledger`: reasoning_tokens, attempt / first_attempt_id (each retry is its own row), error_type,
+    cost_basis (provider_usage = confirmed; estimate = no usage reported or unknown outcome), idempotency_key,
+    resolved_by. Statuses: reserved | settled | failed | unknown | released.
+  - `ai_circuits` (circuit breaker per provider and per model), `ai_events` (error and stop journal),
+    `ai_response_cache` (answer of a settled paid request, 72 h).
+  - AI Router: Pause (no request at all) and Global AI Kill Switch (no paid request) are checked in the router
+    before every attempt, for production, benchmark and test calls alike; held jobs return to the queue without
+    using an attempt and continue on Resume (the jobs table is the queue, so a restart loses nothing). Retries only
+    where a retry cannot pay twice (429, 5xx, connection never made): `ai_max_retries` (2) with exponential
+    backoff and jitter, Retry-After honoured, then the next fallback. A timeout or dropped connection after
+    sending is recorded as `unknown` and never repeated (not on a fallback either); its estimate stays counted and
+    the identical request is refused until a person settles it (AI Operations). Insufficient balance or rejected
+    key opens the provider's circuit at once; 5 consecutive failures open a model's circuit for 5 min, then one
+    trial call. Duplicate protection: an identical paid request in flight is refused, under the same advisory lock
+    as the budget reservation (atomic for parallel workers); an identical settled request gets the stored answer.
+    Benchmark runs and forced retranslation skip the cache. The Anthropic SDK no longer retries on its own.
+  - Budgets: scopes global, provider, model, novel, chapter, locale, task_type, purpose (benchmark = Translation
+    Lab budget); day / month / total; 80% alert, hard stop at 100%; unknown-outcome calls count at their estimate.
+  - Atlas Cloud price list: reads `price.actual` (discounted price in force), `contextLength`,
+    `maxCompletionTokens`, `displayName` (bug in phase A found on the server: prices were not read).
+  - Catalog seed now refreshes the definition of the active profile too, so re-applying it gives the owner's
+    current choice. API: `/api/ai/control`, `/api/ai/events`, `/api/ai/circuits`, `/api/ai/unknown-calls`,
+    `/api/ai/models/{id}/prices`, `/api/ai/costs/breakdown` (EN/RU, outcome, provider, model, task, purpose;
+    confirmed vs estimated), `/api/ai/costs/accepted-chapters` (cost per accepted chapter per language, everything
+    included). Admin: /ai/operations. Tests: tests/test_ai_phase_b.py (concurrency vs budget, queue survives
+    pause/resume, timeout not repeated, backoff, circuits, cache, scopes, Qwen and DeepSeek from the catalog on
+    mock answers); 270 passed, 1 skipped. Not deployed; no paid calls.
+- Next: phase C, Qivara Translation Lab.
