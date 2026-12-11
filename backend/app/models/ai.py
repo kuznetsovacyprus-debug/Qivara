@@ -220,6 +220,23 @@ class BenchmarkRun(UUIDPk, Timestamps, Base):
     approved_by: Mapped[str | None] = mapped_column(String(320))
     approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     error: Mapped[str | None] = mapped_column(Text)
+    # Translation Lab (phase C): an experiment is a run with variants (model / prompt / pipeline / context)
+    experiment_type: Mapped[str] = mapped_column(String(20), default="model", server_default="model")
+    genre: Mapped[str | None] = mapped_column(String(60))
+    # [{"key", "label", "stages": [{"stage": translate|fidelity|edit, "model_id", "prompt"}], "context", "reasoning"}]
+    variants: Mapped[list] = mapped_column(JSONB, default=list, server_default="[]")
+    # {"novel_id", "chapters": [{"chapter_id", "block_ids"}], "fragments": [...], "custom_text", "filename",
+    #  "snapshot": [samples frozen at creation: key, label, chapter_id, revision, blocks]}
+    source_spec: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
+    options: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")  # generation params etc.
+    max_budget: Mapped[Decimal | None] = mapped_column(Numeric(14, 6))
+    blind: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    revealed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revealed_by: Mapped[str | None] = mapped_column(String(320))
+    archived: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    template_key: Mapped[str | None] = mapped_column(String(40))
+    cloned_from_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    progress: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")  # job ids, stop reason, spent
 
 
 class BenchmarkResult(UUIDPk, Base):
@@ -244,6 +261,62 @@ class BenchmarkResult(UUIDPk, Base):
     output_tokens: Mapped[int] = mapped_column(Integer, default=0)
     latency_ms: Mapped[int] = mapped_column(Integer, default=0)
     error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # Translation Lab (phase C)
+    variant_key: Mapped[str | None] = mapped_column(String(40))
+    sample_key: Mapped[str | None] = mapped_column(String(80))
+    # raw, never edited: [{"stage", "model_id", "model_name", "provider", "prompt", "prompt_sha", "blocks", "ledger_ids",
+    #  "cost", "estimated_cost", "tokens": {...}, "ms", "status", "error", "issues"}]
+    stages: Mapped[list] = mapped_column(JSONB, default=list, server_default="[]")
+    blind_label: Mapped[str | None] = mapped_column(String(3))
+    human_scores: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")  # criterion -> 0..10
+    critical_errors: Mapped[list] = mapped_column(JSONB, default=list, server_default="[]")
+    human_score: Mapped[Decimal | None] = mapped_column(Numeric(5, 2))  # weighted, 0..10
+    quality_score: Mapped[Decimal | None] = mapped_column(Numeric(5, 2))
+    reviewed_by: Mapped[str | None] = mapped_column(String(320))
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reasoning_tokens: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    retry_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    estimated_cost: Mapped[Decimal] = mapped_column(Numeric(14, 6), default=0, server_default="0")
+    context_config: Mapped[str | None] = mapped_column(String(40))
+
+
+class AIPromptTemplate(UUIDPk, Base):
+    """Versioned prompts. Lab experiments pick a version; production prompts are recorded as their own versions
+    (read-only). Phase E grows this into the full Prompt Library."""
+
+    __tablename__ = "ai_prompt_templates"
+    __table_args__ = (UniqueConstraint("stage", "version"),)
+    stage: Mapped[str] = mapped_column(String(20))  # translate | fidelity | edit | repair
+    version: Mapped[str] = mapped_column(String(40))
+    title: Mapped[str] = mapped_column(String(200))
+    system_text: Mapped[str] = mapped_column(Text)  # may contain {style}; locale style text is filled in
+    notes: Mapped[str | None] = mapped_column(Text)
+    is_production: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_by: Mapped[str | None] = mapped_column(String(320))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class LabEdit(UUIDPk, Base):
+    """An editor's corrected copy of a Lab result; the model's raw answer stays untouched."""
+
+    __tablename__ = "ai_lab_edits"
+    __table_args__ = (UniqueConstraint("result_id", "version"),)
+    result_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("ai_benchmark_results.id", ondelete="CASCADE"))
+    version: Mapped[int] = mapped_column(Integer)
+    blocks: Mapped[dict] = mapped_column(JSONB, default=dict)
+    note: Mapped[str | None] = mapped_column(Text)
+    created_by: Mapped[str | None] = mapped_column(String(320))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class LabComment(UUIDPk, Base):
+    __tablename__ = "ai_lab_comments"
+    __table_args__ = (Index("ix_ai_lab_comments_result", "result_id"),)
+    result_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("ai_benchmark_results.id", ondelete="CASCADE"))
+    block_id: Mapped[str | None] = mapped_column(String(80))
+    text: Mapped[str] = mapped_column(Text)
+    created_by: Mapped[str | None] = mapped_column(String(320))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 

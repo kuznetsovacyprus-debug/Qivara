@@ -15,6 +15,7 @@ from app.models.ai import (  # noqa: E402
     AIModel,
     AIModelPrice,
     AIProfile,
+    AIPromptTemplate,
     AIPromptVersion,
     AIProvider,
     AIResponseCache,
@@ -22,6 +23,8 @@ from app.models.ai import (  # noqa: E402
     BenchmarkResult,
     BenchmarkRun,
     Budget,
+    LabComment,
+    LabEdit,
     Notification,
     UsageLedger,
 )
@@ -97,7 +100,7 @@ from app.models.sources import (
 from app.models.translation import ChapterTranslation, ParagraphAlignment, TranslationRevision  # noqa: E402
 
 __all__ = [
-    "AICircuit", "AIEvent", "AIModelPrice", "AIResponseCache",
+    "AICircuit", "AIEvent", "AIModelPrice", "AIResponseCache", "AIPromptTemplate", "LabComment", "LabEdit",
     "AdaptationLink", "Author", "DramaDemandDaily", "DramaImportCandidate", "ExternalId", "MatchingUsage",
     "MetadataCache", "RegistryTitle", "Work", "WorkLocalization", "WorkSubscription",
     "Drama", "DramaImportJob", "DramaNovelLink", "Episode", "ProviderCheckResult", "ProviderCheckRun",
