@@ -480,7 +480,7 @@
  "profiles": {
   "balanced": {
    "title": "Balanced (owner's initial Atlas config)",
-   "description": "Owner's configuration of 2026-12-10 on Atlas Cloud: Qwen 3.5 Flash for analysis, memory, glossary and SEO; Qwen 3.7 Plus for CN→RU/EN translation and literary editing; DeepSeek for independent QA; Qwen 3.6 Plus for complex plot and relationship analysis; Qwen 3.8 Max as the reserve for hard cases.",
+   "description": "Owner's configuration of 2026-12-10 on Atlas Cloud: Qwen 3.5 Flash for analysis, memory, glossary and SEO; DeepSeek V4.1 Flash (reasoning off) for CN→RU/EN translation and literary editing with Qwen 3.7 Plus, then Qwen 3.8 Max as reserves (owner's choice of 2026-12-11 after the benchmark); DeepSeek for independent QA; Qwen 3.6 Plus for complex plot and relationship analysis; Qwen 3.8 Max as the reserve for hard cases.",
    "default": {
     "primary": "qwen/qwen3.5-flash",
     "fallbacks": [
@@ -554,29 +554,33 @@
      "reasoning": "on"
     },
     "translation_ru": {
-     "primary": "qwen/qwen3.7-plus",
+     "primary": "deepseek-ai/deepseek-v4.1-flash",
      "fallbacks": [
+      "qwen/qwen3.7-plus",
       "qwen/qwen3.8-max"
      ],
      "reasoning": "off"
     },
     "translation_en": {
-     "primary": "qwen/qwen3.7-plus",
+     "primary": "deepseek-ai/deepseek-v4.1-flash",
      "fallbacks": [
+      "qwen/qwen3.7-plus",
       "qwen/qwen3.8-max"
      ],
      "reasoning": "off"
     },
     "edit_ru": {
-     "primary": "qwen/qwen3.7-plus",
+     "primary": "deepseek-ai/deepseek-v4.1-flash",
      "fallbacks": [
+      "qwen/qwen3.7-plus",
       "qwen/qwen3.8-max"
      ],
      "reasoning": "off"
     },
     "edit_en": {
-     "primary": "qwen/qwen3.7-plus",
+     "primary": "deepseek-ai/deepseek-v4.1-flash",
      "fallbacks": [
+      "qwen/qwen3.7-plus",
       "qwen/qwen3.8-max"
      ],
      "reasoning": "off"

@@ -56,9 +56,10 @@ def test_catalog_profiles_and_routing(seeded):
     with session_scope() as db:
         names = {m.id: m.model_name for m in db.scalars(select(AIModel))}
         routes = {r.task_type: r for r in db.scalars(select(AITaskRoute))}
-        # the owner's initial Atlas Cloud configuration
-        assert names[routes["translation_ru"].primary_model_id] == "qwen/qwen3.7-plus"
-        assert names[routes["edit_en"].primary_model_id] == "qwen/qwen3.7-plus"
+        # the owner's Atlas Cloud configuration (translation/edit switched to DeepSeek V4.1 Flash on 2026-12-11)
+        assert names[routes["translation_ru"].primary_model_id] == "deepseek-ai/deepseek-v4.1-flash"
+        assert names[routes["edit_en"].primary_model_id] == "deepseek-ai/deepseek-v4.1-flash"
+        assert names[__import__("uuid").UUID(routes["translation_en"].fallback_model_ids[0])] == "qwen/qwen3.7-plus"
         assert names[routes["analysis"].primary_model_id] == "qwen/qwen3.5-flash"
         assert names[routes["glossary"].primary_model_id] == "qwen/qwen3.5-flash"
         assert names[routes["plot_analysis"].primary_model_id] == "qwen/qwen3.6-plus"
