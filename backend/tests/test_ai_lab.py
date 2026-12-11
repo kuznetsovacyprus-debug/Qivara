@@ -63,7 +63,7 @@ def test_catalog_profiles_and_routing(seeded):
         assert names[routes["analysis"].primary_model_id] == "qwen/qwen3.5-flash"
         assert names[routes["glossary"].primary_model_id] == "qwen/qwen3.5-flash"
         assert names[routes["plot_analysis"].primary_model_id] == "qwen/qwen3.6-plus"
-        assert names[routes["qa"].primary_model_id] == "deepseek-ai/deepseek-v4.1-flash"
+        assert names[routes["qa"].primary_model_id] == "qwen/qwen3.7-plus"  # QA never on the translator's model
         assert names[__import__("uuid").UUID(routes["translation_ru"].fallback_model_ids[-1])] == "qwen/qwen3.8-max"
         assert routes["translation_ru"].reasoning == "off" and routes["plot_analysis"].reasoning == "on"
         at = db.scalar(select(AIProvider).where(AIProvider.name == "Atlas Cloud"))
