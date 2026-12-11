@@ -28,7 +28,14 @@ EVENT_TYPES = ("novel.discovered", "novel.imported", "chapter.ingested", "chapte
                "novel.translation.started", "novel.translation.completed", "novel.published",
                "novel.metadata.updated", "drama.discovered", "drama.imported", "drama.metadata.updated",
                "drama.popularity.updated", "drama.release.announced", "adaptation.candidate.found",
-               "adaptation.confirmed", "adaptation.rejected")
+               "adaptation.confirmed", "adaptation.rejected",
+               # Adaptation-First / QIVARA_INTEGRATION_API.md (Factory -> Drama and other modules)
+               "work.upserted", "work.link.updated", "work.availability.changed", "work.source_search.updated",
+               "premiere.plan.updated",
+               # Illustration Engine (QIVARA_INTEGRATION_API.md §9-10)
+               "media.asset.analyzed", "media.asset.contributed", "chapter.illustrations.updated",
+               # Immersive Reading / Collector's Edition (§11)
+               "edition.manifest.upserted", "chapter.presentation.upserted", "quote.card.upserted")
 FORBIDDEN_KEYS = {"content_text", "paragraphs", "text", "raw_html", "content"}
 # secrets never travel through events (and so never reach consumers' logs)
 SECRET_KEY_PARTS = ("password", "secret", "token", "api_key", "apikey", "authorization", "credential", "cookie")
@@ -66,6 +73,7 @@ def consumer(name: str, *event_types: str):
 
 def _ensure_consumers() -> None:
     from app.services import story_intake  # noqa: F401  (registers the Story Intelligence intake consumer)
+    from app.services.adaptation import integration  # noqa: F401  (pushes work events to Qivara Drama)
     from app.services.qcore import events  # noqa: F401  (registers the Qivara Core consumers)
 
 

@@ -68,6 +68,53 @@ DEFAULTS: dict[str, object] = {
     "translation_priority_half_values": {"drama_popularity": 50, "card_views": 500, "searches": 100,
                                          "favorites": 50, "novel_clicks": 50},
     "public_drama_url_template": "/drama/{drama_id}",  # site link for "Watch Drama" (published dramas only)
+    # ---- Adaptation-First (Factory <-> Qivara Drama)
+    "adaptation_first_enabled": True,  # new dramas from Drama start the source search and work matching
+    "adaptation_priority_weights": {"adaptation_popularity": 25, "interest_growth": 20, "premiere_proximity": 20,
+                                    "search_demand": 15, "translation_gap": 10, "user_activity": 10},
+    "adaptation_queue_match_statuses": ["confirmed"],  # link statuses that put a work in the adaptation queue
+    "general_queue_factor": 0.5,  # works without a confirmed adaptation: effective priority multiplied by this
+    "priority_coverage_floor": 0.6,  # effective = priority x (floor + (1-floor) x data coverage)
+    "priority_recompute_hours": 24,
+    "trending_window_days": 30,
+    "recent_release_days": 90,
+    "classic_min_age_days": 365,
+    "source_search_retry_hours": [24, 72, 168, 336],  # schedule for "not found yet" (then every last value)
+    "source_search_ai_enabled": False,  # owner opt-in: ask the AI router (task source_identification) for candidates
+    "source_search_ai_max_cost_per_drama": 0.01,  # USD cap per drama for the AI suggestion
+    "prep_chapters_per_day": 30,  # translation + edit throughput per locale, for premiere planning
+    "prep_qa_buffer_days": 7,
+    "prep_publish_lead_days": 14,  # publish this many days before the premiere
+    "batch_items_per_step": 5,  # bulk operations process this many items per job, then re-queue (pausable)
+    "website_base_url": None,  # e.g. https://qivara.fun, for canonical URLs in SEO opportunities
+    "drama_base_url": None,  # e.g. https://drama.qivara.fun
+    "adaptation_last_recompute": None,  # set by the scheduler
+    # Illustration Engine (Drama Stills First)
+    "illustration_enabled": True,
+    "illustration_default_mode_adapted": "stills_first",  # novels with a confirmed adaptation
+    "illustration_default_mode_other": "text_only",
+    "illustration_target_images_per_drama": 200,  # discovery goal per adaptation (100-300 when available)
+    "illustration_quality_rules": {"min_short_side": 480, "max_aspect": 3.2, "min_contrast_std": 6},
+    "illustration_dedupe_phash_distance": 6,  # <= this many differing bits = the same picture
+    "illustration_dedupe_cosine": 0.97,  # embedding similarity treated as a near-duplicate
+    "illustration_match_weights": {"characters": 0.30, "location": 0.15, "event": 0.15, "emotion": 0.10,
+                                   "costume_era": 0.10, "time": 0.05, "quality": 0.05, "semantic": 0.10},
+    "illustration_match_thresholds": {"exact_scene": 0.75, "atmospheric": 0.50},
+    "illustration_analysis_version": 1,
+    "illustration_tick_batch": 10,  # analyses / matches per scheduler tick
+    "illustration_image_size": "1536x1024",
+    "illustration_media_sources": {},  # per adapter overrides: enabled, priority, daily_limit, cost_per_request, cache_hours
+    "illustration_collection_budgets": {},  # collection slug -> USD cap for paid illustration work
+    "illustration_storage_price_gb_month": 0.0,  # owner's storage price, for the cost report
+    "illustration_auto_approve": False,  # an editor approves each matched image (Pending Review)
+    "illustration_use": "web_reading",  # the use that rights.allowed_uses must include
+    # Immersive Reading / Digital Collector's Edition
+    "edition_enabled": True,
+    "edition_bulk_enabled": False,  # pilot first: only pilot editions are built until the owner opens bulk
+    "edition_readiness_weights": {},  # overrides of readiness.DEFAULT_WEIGHTS (editable in Edition Studio)
+    "edition_complete_threshold": 90,  # Edition Readiness Score for "Collector's Edition Complete"
+    "edition_quotes_per_chapter": 2,
+    "edition_music_enabled": False,  # licensed music metadata only, off by default
 }
 
 

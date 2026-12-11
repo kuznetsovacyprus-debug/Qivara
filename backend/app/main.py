@@ -7,6 +7,7 @@ from fastapi.responses import JSONResponse
 
 from app.api.deps import client_ip
 from app.api.routes import (
+    adaptation,
     admin,
     ai,
     ai_lab,
@@ -14,6 +15,8 @@ from app.api.routes import (
     core,
     discovery,
     drama,
+    edition,
+    illustration,
     imports,
     jobs,
     knowledge,
@@ -77,9 +80,10 @@ def create_app() -> FastAPI:
         return JSONResponse({"detail": "Internal error", "correlation_id": correlation_id_var.get()}, status_code=500)
 
     for r in (system, auth, admin, jobs, ai, ai_lab, sources, novels, imports, discovery, knowledge, translation,
-              drama, core):
+              drama, core, adaptation, illustration, edition):
         app.include_router(r.router)
     app.include_router(core.public)
+    app.include_router(adaptation.internal)
     try:
         from app.workers import celery_app  # noqa: F401  registers dispatcher so API-enqueued jobs are sent
     except Exception as e:  # noqa: BLE001

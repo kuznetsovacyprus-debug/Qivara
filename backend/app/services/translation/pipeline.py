@@ -264,14 +264,44 @@ def _blocks_payload(source: list[dict], lock: dict) -> list[dict]:
             for b in source]
 
 
+_BID_IN = re.compile(r'("block_id":\s*")([^"]+)(")')
+_BID_OUT = re.compile(r'("block_id"\s*:\s*)(?:"\s*[bB]?(\d+)\s*"|(\d+))')
+
+
+def short_ids(user: str) -> tuple[str, dict[str, str]]:
+    """Long block ids are often echoed back wrongly by models, and a wrong id silently loses the block. The prompt
+    carries short ids b1, b2, ... instead; restore_ids maps the answer back to the real ids."""
+    mapping: dict[str, str] = {}
+
+    def rep(m):
+        k = mapping.setdefault(m.group(2), f"b{len(mapping) + 1}")
+        return m.group(1) + k + m.group(3)
+
+    return _BID_IN.sub(rep, user), {v: k for k, v in mapping.items()}
+
+
+def restore_ids(text: str, back: dict[str, str]) -> str:
+    if not back:
+        return text
+
+    def rep(m):
+        real = back.get(f"b{m.group(2) or m.group(3)}")
+        return m.group(1) + json.dumps(real) if real else m.group(0)
+
+    return _BID_OUT.sub(rep, text or "")
+
+
 def _call(task: str, system: str, user: str, ch: SourceChapter, locale: str, job_id, version: str, max_tokens: int):
     from app.services.ai import router
     from app.services.ai.base import AIMessage, AIRequest
 
-    return router.complete(AIRequest(task_type=task, system=system, json_mode=True,
+    user, back = short_ids(user)
+    resp = router.complete(AIRequest(task_type=task, system=system, json_mode=True,
                                      messages=[AIMessage("user", user)], max_output_tokens=max_tokens,
                                      novel_id=ch.novel_id, chapter_id=ch.id, locale=locale, job_id=job_id,
                                      prompt_version=version))
+    resp.text = restore_ids(resp.text, back)
+    return resp
 
 
 def _out_blocks(data: dict, ids: set | None = None) -> dict[str, str]:

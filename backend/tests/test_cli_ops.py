@@ -56,3 +56,17 @@ def test_robots_txt_is_fetched_despite_path_allowlist():
         assert r.status == 200 and seen == ["/robots.txt", "/onebook.php"]
         with pytest.raises(FactoryError):
             f.get("https://www.jjwxc.net/other.php")  # the allowlist still applies to everything else
+
+
+def test_prompts_use_short_block_ids_and_answers_map_back():
+    import json
+
+    from app.services.translation.pipeline import _json, _out_blocks, restore_ids, short_ids
+
+    ids = ["c3f1e7a0-1111-4c3b-9d4e-aaaaaaaaaaaa", "c3f1e7a0-2222-4c3b-9d4e-bbbbbbbbbbbb", "c3f1e7a0-3333-4c3b-9d4e-cccc"]
+    user = json.dumps([{"block_id": i, "text": "文"} for i in ids], ensure_ascii=False)
+    short, back = short_ids(user)
+    assert all(i not in short for i in ids) and '"block_id": "b1"' in short and '"block_id": "b3"' in short
+    answer = '{"blocks": [{"block_id": "b1", "text": "A"}, {"block_id": 2, "text": "B"}, {"block_id" : "B3", "text": "C"}]}'
+    out = _out_blocks(_json(restore_ids(answer, back)), set(ids))
+    assert out == {ids[0]: "A", ids[1]: "B", ids[2]: "C"}

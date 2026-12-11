@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 class AIMessage:
     role: str  # user | assistant
     content: str
+    images: list[str] = field(default_factory=list)  # image URLs or data: URLs (multimodal models only)
 
 
 @dataclass
@@ -21,6 +22,9 @@ class AIRequest:
     job_id: object | None = None
     prompt_version: str | None = None
     reasoning: str | None = None  # default | off | on; overrides the route's setting
+    operation: str = "chat"  # chat | embed | image
+    inputs: list[str] = field(default_factory=list)  # embed: texts; image: one prompt per image
+    image_size: str | None = None  # image: e.g. "1536x1024"
 
 
 @dataclass
@@ -37,6 +41,9 @@ class AIResponse:
     currency: str = "USD"
     is_mock: bool = False
     ledger_id: object | None = None
+    embeddings: list | None = None  # embed: one vector per input
+    images: list | None = None  # image: PNG/JPEG bytes per prompt
+    units: int = 0  # image: number of images billed
 
 
 @dataclass
@@ -56,3 +63,13 @@ class ProviderAdapter:
     def complete(self, cfg: ProviderConfig, model_name: str, req: AIRequest, body_params: dict,
                  max_tokens: int) -> AIResponse:
         raise NotImplementedError
+
+    def embed(self, cfg: ProviderConfig, model_name: str, req: AIRequest, body_params: dict) -> AIResponse:
+        from app.core.errors import ProviderError
+
+        raise ProviderError(f"{self.kind} provider has no embeddings support here", code="unsupported")
+
+    def image(self, cfg: ProviderConfig, model_name: str, req: AIRequest, body_params: dict) -> AIResponse:
+        from app.core.errors import ProviderError
+
+        raise ProviderError(f"{self.kind} provider has no image generation support here", code="unsupported")

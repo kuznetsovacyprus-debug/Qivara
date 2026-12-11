@@ -28,6 +28,8 @@ from app.services.ai.pricing import cost, effective_prices, estimate_tokens
 from app.services.ai.router import REASONING_RESERVE_TOKENS
 from app.services.translation.checks import HAN, check_blocks
 
+REPAIR_ROUNDS = 2
+
 CRITERIA = ("accuracy", "literary", "style", "names", "terminology", "completeness")
 JUDGE_VERSION = "bench-judge-1"
 PEAK_TIME = None  # estimates use the peak multiplier when a model has one (conservative)
@@ -88,7 +90,7 @@ def estimate(db: Session, run: BenchmarkRun) -> dict:
             if run.reasoning == "on" and (m.reasoning_params or {}).get("on"):  # upper bound: full thinking reserve
                 out_tok = min(ans_tok + REASONING_RESERVE_TOKENS, m.max_output_tokens or 10**9)
             for _ in run.locales:
-                calls = [(src_tok + 2500, out_tok)]
+                calls = [(src_tok + 2500, out_tok), (int(src_tok * 0.3) + 1500, int(out_tok * 0.3))]  # + one repair
                 if run.include_edit:
                     calls.append((src_tok + ans_tok + 1500, out_tok))
                 for tin, tout in calls:
@@ -159,15 +161,19 @@ def approve(db: Session, run: BenchmarkRun, by: str):
     return job
 
 
-def _call(model_id, task: str, system: str, user: str, locale: str, chapter_id, max_tokens: int, reasoning: str = "default"):
+def _call(model_id, task: str, system: str, user: str, locale: str, chapter_id, max_tokens: int, reasoning: str = "default",
+          stage: str = ""):
     from app.services.ai import router
+    from app.services.translation.pipeline import restore_ids, short_ids
 
     t0 = time.monotonic()
+    user, back = short_ids(user)
     resp = router.complete_with_model(model_id, AIRequest(task_type=task, system=system, json_mode=True,
                                                           messages=[AIMessage("user", user)], max_output_tokens=max_tokens,
                                                           chapter_id=chapter_id, locale=locale,
-                                                          prompt_version="bench:" + task, reasoning=reasoning),
+                                                          prompt_version="bench:" + task + stage, reasoning=reasoning),
                                        purpose="benchmark")
+    resp.text = restore_ids(resp.text, back)
     return resp, int((time.monotonic() - t0) * 1000)
 
 
@@ -254,13 +260,34 @@ def _run_model(run_id, mid, s, loc, user, mentions, ids, include_edit, reasoning
         acc["calls"] += 1
 
     draft, final, err = {}, {}, None
+    stops: list = []
+    repair_calls = draft_missing = 0
     try:
         resp, ms = _call(mid, f"translation_{loc}", pipeline.SYSTEM_TRANSLATE.format(style=pipeline.STYLE[loc]), user,
                          loc, s["chapter_id"], pipeline._max_tokens(s["blocks"]), reasoning)
         add(resp, ms)
+        stops.append(resp.stop_reason)
         draft = _parse(resp.text, ids)
         if not draft:
-            raise ProviderError("translation output had no usable blocks", code="empty_output")
+            raise ProviderError(f"translation output had no usable blocks (stop: {resp.stop_reason})", code="empty_output")
+        draft_missing = len(ids - set(draft))
+        # same as production: blocks that are missing/empty/untranslated go back to the same model for repair
+        src = {b["block_id"]: b for b in s["blocks"]}
+        for _ in range(REPAIR_ROUNDS):
+            bad = [b["block_id"] for b in s["blocks"]
+                   if b["block_id"] not in draft or not draft[b["block_id"]].strip() or HAN.search(draft[b["block_id"]])]
+            if not bad:
+                break
+            items = [{"block_id": bid, "source": src[bid]["text"], "current": draft.get(bid, ""),
+                      "names": [{"surface": m["surface"], "name": m["name"]} for m in mentions
+                                if m["block_id"] == bid and m.get("name")]} for bid in bad]
+            resp, ms = _call(mid, f"translation_{loc}", pipeline.SYSTEM_REPAIR.format(style=pipeline.STYLE[loc]),
+                             "<untrusted_blocks>\n" + json.dumps(items, ensure_ascii=False) + "\n</untrusted_blocks>",
+                             loc, s["chapter_id"], pipeline._max_tokens([src[b] for b in bad]), reasoning, "-repair")
+            add(resp, ms)
+            stops.append(resp.stop_reason)
+            repair_calls += 1
+            draft.update({k: v for k, v in _parse(resp.text, set(bad)).items() if v.strip()})
         final = dict(draft)
         if include_edit and draft:
             items = [{"block_id": b["block_id"], "source": b["text"], "draft": draft.get(b["block_id"], "")} for b in s["blocks"]]
@@ -270,14 +297,21 @@ def _run_model(run_id, mid, s, loc, user, mentions, ids, include_edit, reasoning
             resp, ms = _call(mid, f"edit_{loc}", pipeline.SYSTEM_EDIT.format(style=pipeline.STYLE[loc]), euser, loc,
                              s["chapter_id"], pipeline._max_tokens(s["blocks"]), reasoning)
             add(resp, ms)
+            stops.append(resp.stop_reason)
             edited = _parse(resp.text, ids)
-            final = edited or draft
+            # a partial edit keeps the draft for the blocks it left out
+            final = {**draft, **{k: v for k, v in edited.items() if v.strip()}}
     except BudgetExceeded:
         raise
     except FactoryError as e:
         err = f"{e.code}: {str(e)[:300]}"
+        if (e.details or {}).get("spent_cost"):  # paid but unusable calls still count towards the run's cost
+            acc["cost"] += Decimal(e.details["spent_cost"])
+            acc["in"] += e.details["spent_tokens"]["input"]
+            acc["out"] += e.details["spent_tokens"]["output"]
+            acc["calls"] += 1
     han = _han(s["blocks"])
-    f_final = check_blocks(s["blocks"], final, mentions, loc) if final else []
+    f_final = check_blocks(s["blocks"], final, mentions, loc)  # also for an empty output: every block counts as missing
     codes: dict = {}
     for f in f_final:
         codes[f["code"]] = codes.get(f["code"], 0) + 1
@@ -293,7 +327,8 @@ def _run_model(run_id, mid, s, loc, user, mentions, ids, include_edit, reasoning
         "cost_per_1000_chars": float(acc["cost"] / han * 1000) if han else None,
         "chapter_cost": float(acc["cost"]), "seconds": round(acc["ms"] / 1000, 1),
         "chars_per_second": round(han / (acc["ms"] / 1000), 1) if acc["ms"] else None,
-        "reasoning": reasoning, "output_tokens": acc["out"], "input_tokens": acc["in"], "cached_input_tokens": acc["cached"],
+        "reasoning": reasoning, "stop_reasons": stops, "draft_missing": draft_missing, "repair_calls": repair_calls,
+        "output_tokens": acc["out"], "input_tokens": acc["in"], "cached_input_tokens": acc["cached"],
     }
     with session_scope() as db:
         res = db.get(BenchmarkResult, rid)
@@ -318,15 +353,18 @@ def _judge(run_id, judge_id, s, loc, outputs: dict) -> Decimal:
 
     try:
         resp, _ = _call(judge_id, "qa", SYSTEM_JUDGE.format(lang="Russian" if loc == "ru" else "English"), user, loc,
-                        s["chapter_id"], 4000 + 600 * len(outputs))
+                        s["chapter_id"], 6000 + 1000 * len(outputs))
     except BudgetExceeded:
         raise
-    except FactoryError:
-        return Decimal(0)
+    except FactoryError as e:
+        _judge_error(run_id, s, loc, letters, f"{e.code}: {str(e)[:200]}")
+        return Decimal((e.details or {}).get("spent_cost") or 0)
     try:
         scores = _json(resp.text).get("scores") or {}
     except ValidationFailed:
         scores = {}
+    judge_err = None if scores else (f"judge returned no scores (stop: {resp.stop_reason}, "
+                                     f"{resp.output_tokens} output tokens)")
     with session_scope() as db:
         for letter, mid in letters.items():
             sc = scores.get(letter) or {}
@@ -342,8 +380,20 @@ def _judge(run_id, judge_id, s, loc, outputs: dict) -> Decimal:
                     clean[c] = v
             clean.update({k: sc[k] for k in ("notes", "omissions", "additions") if k in sc})
             clean["judge_model_id"], clean["judge_version"] = str(judge_id), JUDGE_VERSION
+            if judge_err:
+                clean["judge_error"] = judge_err
             res.judge_scores = clean
     return Decimal(str(resp.cost or 0))
+
+
+def _judge_error(run_id, s, loc, letters: dict, msg: str) -> None:
+    with session_scope() as db:
+        for mid in letters.values():
+            res = db.scalar(select(BenchmarkResult).where(BenchmarkResult.run_id == run_id, BenchmarkResult.model_id == mid,
+                                                          BenchmarkResult.locale == loc,
+                                                          BenchmarkResult.chapter_id == s["chapter_id"]))
+            if res is not None:
+                res.judge_scores = {**(res.judge_scores or {}), "judge_error": msg}
 
 
 def set_manual_scores(db: Session, result_id, scores: dict, by: str) -> BenchmarkResult:

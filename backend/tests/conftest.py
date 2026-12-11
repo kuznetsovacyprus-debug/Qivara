@@ -8,6 +8,7 @@ os.environ.setdefault("QF_ENCRYPTION_KEY", "kL0b8yD3YbV8i3p5Gm8m0m6Lz0r4hU0QJfP0
 os.environ.setdefault("QF_COOKIE_SECURE", "false")
 os.environ.setdefault("QF_LOG_JSON", "false")
 os.environ.setdefault("QF_LOG_LEVEL", "WARNING")
+os.environ.setdefault("QF_MEDIA_STORAGE_DIR", "/tmp/qivara-test-media")
 
 import pytest  # noqa: E402
 from alembic.config import Config  # noqa: E402

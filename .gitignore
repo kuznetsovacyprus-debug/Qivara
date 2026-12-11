@@ -10,3 +10,6 @@ frontend/.next/
 *.sandbox-ca.crt
 dump.rdb
 celerybeat-schedule*
+*.tsbuildinfo
+ФОРМА_КЛЮЧЕЙ.env
+*.env.local

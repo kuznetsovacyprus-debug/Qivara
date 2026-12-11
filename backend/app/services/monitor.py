@@ -60,7 +60,27 @@ def drift_tick(db) -> dict:
 
         return {"health_checks": healing.health_tick(db), "samples_purged": healing.purge_samples(db),
                 "discovery_runs": discovery.discovery_tick(db), "premiere_alerts": discovery.premiere_alerts(db),
-                "story_analysis": _story_tick(db), "translation": _translation_tick(db)}
+                "story_analysis": _story_tick(db), "translation": _translation_tick(db),
+                "adaptation": _adaptation_tick(db), "illustration": _illustration_tick(db),
+                "edition": _edition_tick(db)}
+
+
+def _adaptation_tick(db) -> dict:
+    from app.services.adaptation import pipeline
+
+    return pipeline.tick(db)
+
+
+def _illustration_tick(db) -> dict:
+    from app.services.illustration import pipeline
+
+    return pipeline.tick(db)
+
+
+def _edition_tick(db) -> dict:
+    from app.services.edition import manifest
+
+    return manifest.tick(db)
 
 
 def _story_tick(db) -> int:

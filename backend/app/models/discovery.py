@@ -42,6 +42,7 @@ class DiscoveryCandidate(UUIDPk, Timestamps, Base):
     reviewed_by: Mapped[str | None] = mapped_column(String(320))
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     novel_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("novels.id", ondelete="SET NULL"))
+    cover_url: Mapped[str | None] = mapped_column(String(1000))
     score: Mapped[float | None] = mapped_column(Float)
     score_coverage: Mapped[float | None] = mapped_column(Float)  # share of score weight backed by evidence
     score_breakdown: Mapped[dict] = mapped_column(JSONB, default=dict)
@@ -71,6 +72,23 @@ class DramaAdaptation(UUIDPk, Timestamps, Base):
         UUID(as_uuid=True), ForeignKey("discovery_candidates.id", ondelete="SET NULL"))
     novel_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("novels.id", ondelete="SET NULL"))
     alerts_sent: Mapped[list] = mapped_column(JSONB, default=list)  # e.g. ["2027-03-01:30"]
+    # Adaptation-First (migration 0012). Qivara Drama owns the drama catalog: this row is only the reference
+    # Factory needs for matching and prioritising (ids, titles, dates); posters etc. stay in Drama (snapshot = cache).
+    kind: Mapped[str] = mapped_column(String(20), default="series", server_default="series")  # series|short|film|animation
+    end_date: Mapped[date | None] = mapped_column(Date)
+    external_ref: Mapped[str | None] = mapped_column(String(200), unique=True)  # Qivara Drama's drama_id
+    snapshot: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")  # cached display fields from Drama
+    synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    cluster_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("content_clusters.id", ondelete="SET NULL"))
+    # source search: pending | searching | found | not_found_yet | original_screenplay | needs_review
+    search_status: Mapped[str] = mapped_column(String(20), default="pending", server_default="pending")
+    search_attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    last_search_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    next_search_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    search_results: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")  # cached per resolver
+    processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    processing: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")  # last run, step by step
     history: Mapped[list] = mapped_column(JSONB, default=list)  # field changes with dates
     notes: Mapped[str | None] = mapped_column(Text)
 

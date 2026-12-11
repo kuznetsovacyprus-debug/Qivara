@@ -7,7 +7,7 @@ RUN uv sync --no-dev --no-install-project --frozen 2>/dev/null || uv sync --no-d
 COPY . .
 RUN uv sync --no-dev --frozen 2>/dev/null || uv sync --no-dev \
     && python -c "import compileall; compileall.compile_dir('app', quiet=1)" \
-    && useradd --system --uid 10001 qivara && chown -R qivara /app
+    && useradd --system --uid 10001 qivara && mkdir -p /data/media && chown -R qivara /app /data/media
 ENV PATH="/app/.venv/bin:$PATH"
 USER qivara
 EXPOSE 8000

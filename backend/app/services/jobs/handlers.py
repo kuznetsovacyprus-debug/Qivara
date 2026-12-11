@@ -251,5 +251,96 @@ def ai_benchmark_run(ctx: JobContext) -> dict:
     from app.services.ai import benchmark
 
     return benchmark.run(ctx.payload["run_id"])  # no automatic retry: a retry would pay again
+
+
+# ---------------------------------------------------------------- Adaptation-First (Factory <-> Qivara Drama)
+
+@handler("integration.process_inbound", queue="default", max_attempts=5)
+def integration_process_inbound(ctx: JobContext) -> dict:
+    from app.services.adaptation import integration
+
+    with session_scope() as db:
+        return {"result": integration.process(db, ctx.payload["event_id"])}
+
+
+@handler("adaptation.process_drama", queue="analysis", max_attempts=3)
+def adaptation_process_drama(ctx: JobContext) -> dict:
+    from app.models import DramaAdaptation
+    from app.services.adaptation import pipeline
+
+    with session_scope() as db:
+        d = db.get(DramaAdaptation, ctx.payload["drama_id"])
+        if d is None:
+            return {"skipped": "drama not found"}
+        steps = pipeline.process_drama(db, d, ctx.payload.get("by") or "adaptation-first")
+        return {"search_status": d.search_status, "match_status": d.match_status,
+                "work_id": str(d.cluster_id) if d.cluster_id else None, "plan": steps.get("premiere_plan")}
+
+
+@handler("adaptation.batch_step", queue="default", max_attempts=2)
+def adaptation_batch_step(ctx: JobContext) -> dict:
+    from app.services.adaptation import batch
+
+    with session_scope() as db:
+        return batch.step(db, ctx.payload["batch_id"])
+
+
+def _slot(db, sid):
+    from app.models import IllustrationSlot
+
+    s = db.get(IllustrationSlot, sid)
+    if s is None:
+        raise FactoryError("illustration place not found", code="not_found")
+    return s
+
+
+@handler("illustration.match_slot", queue="default", max_attempts=2)
+def illustration_match_slot(ctx: JobContext) -> dict:
+    from app.services.illustration import matching
+
+    with session_scope() as db:
+        return matching.match_slot(db, _slot(db, ctx.payload["slot_id"]), by=ctx.payload.get("by") or "matcher")
+
+
+@handler("illustration.analyze", queue="analysis", max_attempts=2)
+def illustration_analyze(ctx: JobContext) -> dict:
+    from app.models import MediaRef
+    from app.services.illustration import analysis
+
+    def run(db):
+        ref = db.get(MediaRef, ctx.payload["media_ref_id"])
+        if ref is None:
+            return {"skipped": "not found"}
+        return analysis.analyze(db, ref, force=bool(ctx.payload.get("force")))
+
+    return _run_committing(run)
+
+
+@handler("illustration.plan_chapter", queue="analysis", max_attempts=2)
+def illustration_plan_chapter(ctx: JobContext) -> dict:
+    from app.models import SourceChapter
+    from app.services.illustration import planner
+
+    def run(db):
+        ch = db.get(SourceChapter, ctx.payload["chapter_id"])
+        return planner.plan_chapter(db, ch, by=ctx.payload.get("by") or "planner") if ch else {"skipped": "not found"}
+
+    return _run_committing(run)
+
+
+@handler("illustration.generate", queue="analysis", max_attempts=1)
+def illustration_generate(ctx: JobContext) -> dict:
+    from app.services.illustration import generation
+
+    return _run_committing(lambda db: generation.generate(db, _slot(db, ctx.payload["slot_id"]),
+                                                          by=ctx.payload.get("by") or "editor",
+                                                          force=bool(ctx.payload.get("force"))))
+
+
+@handler("illustration.build_bible", queue="analysis", max_attempts=1)
+def illustration_build_bible(ctx: JobContext) -> dict:
+    from app.services.illustration import bible
+
+    return _run_committing(lambda db: bible.build(db, ctx.payload["novel_id"], ctx.payload.get("by") or "editor"))
 from app.services.drama import jobs as _drama_jobs  # noqa: E402,F401  registers drama.check_run
 from app.services.qcore import jobs as _core_jobs  # noqa: E402,F401  registers core.* jobs

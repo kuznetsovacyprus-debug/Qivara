@@ -344,4 +344,5 @@ def test_benchmark_repairs_missing_blocks_and_counts_empty_output(seeded, mock_t
         assert good.metrics["missing_blocks"] == 0 and good.metrics["calls"] == 3
         assert bad.status == "failed" and "empty_output" in bad.error
         assert bad.metrics["missing_blocks"] == bad.metrics["blocks"] > 0
+        assert bad.cost > 0 and bad.metrics["chapter_cost"] > 0  # the paid empty call is counted
         assert "judge_error" in good.judge_scores

@@ -32,6 +32,10 @@ class Settings(BaseSettings):
     bootstrap_admin_email: str | None = None
     bootstrap_admin_password: str | None = None
 
+    # Media files Factory itself produces (AI illustrations, interim assets until the Drama media library is
+    # connected). Drama stills are never copied here.
+    media_storage_dir: str = "/data/media"
+
     # AI
     ai_live_calls_enabled: bool = Field(
         False, description="Hard switch: real (paid) provider calls are refused unless true."
@@ -41,6 +45,13 @@ class Settings(BaseSettings):
     # Telegram
     telegram_bot_token: str | None = None
     telegram_chat_id: str | None = None
+    # Qivara Drama integration (QIVARA_INTEGRATION_API.md). Unset = integration off (nothing is sent or pulled).
+    drama_api_url: str | None = None  # e.g. https://drama.example/  (Drama's /internal/v1 lives under it)
+    drama_api_token: str | None = None  # bearer token Factory presents to Drama
+    drama_inbound_token: str | None = None  # bearer token Drama presents to Factory
+    drama_hmac_secret: str | None = None  # shared HMAC-SHA256 secret, both directions
+    website_inbound_token: str | None = None  # Qivara Website (Novels) -> Factory: edition.published, analytics
+    website_hmac_secret: str | None = None
     telegram_api_base: str = "https://api.telegram.org"
     report_timezone: str = "Europe/Moscow"
     daily_report_hour: int = 9

@@ -514,6 +514,36 @@ Limitations:
 - Prices are copied from provider pages and must be re-checked when providers change them.
 - Judge scores come from a model and are an aid; manual scores and spot checks remain necessary.
 
+## Adaptation-First and Qivara Drama integration (2026-12-11, owner request)
+Factory does not keep a drama catalog: Qivara Drama owns dramas, posters, dates, episodes, popularity. Factory keeps only a reference (`drama_adaptations.external_ref` = Drama's drama_id + snapshot cache) and owns source search, import, translation, publication and the production queue.
+- Migration 0012. Models in `app/models/adaptation.py`: ContentCluster (= work_id, permanent id shared with Drama/Website/Growth/News/Shop), ClusterMember, SignalObservation, ClusterAnalyticsDaily, PremierePlan, Collection(+Item), BatchOperation, InboundEvent (idempotent inbox).
+- `app/services/adaptation/`: clusters, integration (HMAC-signed inbound/outbound, DramaClient, outbox consumer), source_search (resolvers: Drama claim, own library, AI suggestion opt-in, manual; retry schedule 24h/72h/7d/14d; "not found yet" is never "original screenplay"), priority (0–100, weights 25/20/20/15/10/10 editable, only known components, coverage shown, lower queue for unconfirmed), premiere (cost/duration/recommended start, recomputed on date change), pipeline (11-step processing of each new drama, collection "Chinese Drama Adaptations 2026" with boost), handlers (Drama events), batch (7 bulk operations with spend caps, pause/resume/cancel), views (Drama–Novel Pipeline table, 9 discovery sections, SEO EN/RU with hreflang/canonical only for eligible pages, crosslinks, analytics).
+- API: admin `/api/v1/adaptation/*`; internal `/internal/v1/*` for Drama and Website (events inbox, works, links, crosslinks, seo).
+- Admin: /adaptation (pipeline table, bulk buttons, weights), /adaptation/discovery, /adaptation/works/[id].
+- Contract: `docs/QIVARA_INTEGRATION_API.md` (also includes Drama media library and Immersive Reading package contracts).
+- Without Drama connection configured: outbound events are a no-op, everything is tested against a mock Drama (`tests/test_adaptation.py`).
+- Settings needed: QF_DRAMA_API_URL, QF_DRAMA_API_TOKEN, QF_DRAMA_INBOUND_TOKEN, QF_DRAMA_HMAC_SECRET, QF_WEBSITE_INBOUND_TOKEN, QF_WEBSITE_HMAC_SECRET; admin settings website_base_url, drama_base_url. AI source search off by default (source_search_ai_enabled, cap $0.01/drama). Translation queue takes confirmed links only (adaptation_queue_match_statuses).
+- Deploy: run `seed-ai-catalog` then re-apply the profile so the `source_identification` route exists.
+- 170 tests.
+
+## Illustration Engine — Drama Stills First (2026-12-11, owner request)
+Images come first from the adaptation's stills in Qivara Drama's media library, then AI art, else no image. Text and translation never wait for illustrations.
+- Migration 0013: media_refs (Drama asset references, interim and generated assets; rights, quality, analysis, pgvector embedding), visual_search_requests, illustration_profiles (mode, frequency, budget, Visual Style Bible, generation model), character_visuals (visual side of Story Intelligence characters: drama character, actor, permission, portraits, consistency prompt), illustration_slots (places in chapters on stable block ids).
+- AI router: multimodal messages (images), `embed` and `image` operations (OpenAI-compatible /embeddings and /images/generations; Anthropic image input). Image models need a per-image price in the catalog (`price_rules.per_image`), otherwise no paid call. New task types: image_analysis, illustration_planning, image_generation, embedding, visual_bible.
+- `app/services/illustration/`: sources (adapter registry with availability and settings), media (Drama events, pull, interim upload/URL/official gallery, dedupe SHA-256 + pHash + embedding, technical quality, rights gate), analysis (once per image, shared with Drama), planner (original text, frequency, key events, never inside dialogue), matching (Illustration Match Score, exact vs atmospheric, spoiler / not-met-yet / contradiction exclusions, targeted search), generation (only after stills, modes, budget, Style Bible, no actor likeness), placement (review, rights gate, chapter placements event, publish), bible (Style Bible, character registry, spoiler-safe card), costs (per novel and collection, budget gate), pipeline (link confirmed → discovery, profile, characters, estimate; scheduler tick).
+- Admin: /illustration (13 Illustration Studio sections) and /illustration/chapters/[id].
+- Defaults: Drama Stills First for confirmed adaptations, key events only, 2 images per chapter (4 in key chapters), novel budget 0 = no paid illustration work, editor approval required (illustration_auto_approve off).
+- 177 tests.
+
+## Immersive Reading Standard + Digital Collector's Edition (2026-12-11, owner request)
+One stage (no parallel systems): it reuses Story Intelligence, translation, Adaptation-First and the Illustration Engine.
+- Migration 0014: design_templates (13 built-in publishing templates, admin-editable), book_design_systems (per novel: concept, palette, typography, ornaments, separator, cover/chapter/quote/portrait/encyclopedia/illustration style, accents; readability report; draft → approved), editions (one per work: manifest, version, state, readiness, quality scores, rights status, production cost, reading config, pilot flag), edition_assets (cover / banner / chapter banner with mobile and desktop crops, EN/RU alt), chapter_presentations (one EN/RU package per chapter), quote_cards; media_refs gained variants + LQIP.
+- `app/services/edition/`: templates, design (AI task book_design adapts a template; themes stay the shared Qivara pairs; each book colour adjusted per theme to 3:1; body ≥16px, line height 1.5–2, measure 45–80), assets (no posters or text-heavy images; WebP/AVIF thumb/mobile/desktop + LQIP; rights gate), collections (characters, world, relationship graph, all spoiler-pruned by chapter), quotes (AI task quote_selection; texts only from approved translations), presentation (chapter package), readiness (weights 25/15/10/15/15/10/5/5 editable; score over known components with coverage; rights hard gate), manifest (Edition Manifest, version only on change, states, pilot of 3 confirmed pairs, bulk off until the owner opens it).
+- API /api/v1/edition (Studio) and internal endpoints for the Website (§10.1 of QIVARA_INTEGRATION_API.md v1.2). Scheduler builds pilot editions (all editions once edition_bulk_enabled).
+- Admin: /edition (Edition Studio, linked from Illustration Studio): editions table, pilot, readiness and rights, design system with per-theme colours, cover/banner choice, chapters, quotes, collections with reader position, reading modes, previews (card, novel page, chapter, character card, world entry; mobile and desktop; 4 themes), weights and templates.
+- Not built: separate character/world/relationship events (carried in the manifest), music (off; licensed metadata only), AI models for book_design / quote_selection (routes need the owner's model choice; until then the template default is used, labelled "not adapted yet").
+- 181 tests.
+
 ## Credentials and decisions needed from the owner
 - **Authorised Chinese sources** (URLs + proof of permission) for real adapters, and the novel(s) for the
   first end-to-end milestone. For the candidate sites: the terms review result and, per work, the licence
@@ -534,7 +564,9 @@ Limitations:
 - KnowledgeState is created insert-or-ignore (two runs on one novel no longer collide). import-test turns monitoring off for the test novel.
 - DeepSeek models: catalog reasoning switch {"thinking": {"type": "disabled"|"enabled"}} (DeepSeek API docs; Atlas pass-through not yet verified) and thinks_by_default, so they always get the 16k headroom. Re-seed fills reasoning_params where empty.
 - Benchmark mirrors production: up to 2 repair rounds for missing/empty/untranslated blocks with the same model; a partial edit keeps draft blocks; empty output counts every block missing; stop reasons, draft_missing and repair_calls in metrics; judge limit 6000+1000×models and a judge failure is recorded as judge_error.
-- 162 tests.
+- A paid call with empty output is reported with its cost (ProviderError details spent_cost) and counted in the benchmark result and run total.
+- Prompts carry short block ids (b1, b2, ...) instead of the long stored ids; answers are mapped back (also "2" or "B2"). Real-run finding: Qwen echoed long ids wrongly and those blocks were silently dropped.
+- 163 tests.
 
 ## Qivara Drama — stage 1, Provider Tester (2026-12-11)
 

@@ -7,6 +7,7 @@ x-backend: &backend
   depends_on:
     postgres: { condition: service_healthy }
     redis: { condition: service_healthy }
+  volumes: [mediadata:/data/media]
   logging: { driver: json-file, options: { max-size: "20m", max-file: "5" } }
 
 services:
@@ -80,4 +81,4 @@ services:
     depends_on: [web, api]
     deploy: { resources: { limits: { cpus: "0.25", memory: 128m } } }
 
-volumes: { pgdata: {}, redisdata: {}, caddydata: {}, caddyconfig: {} }
+volumes: { pgdata: {}, redisdata: {}, caddydata: {}, caddyconfig: {}, mediadata: {} }

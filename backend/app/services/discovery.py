@@ -304,8 +304,9 @@ def evaluate_match(d: DramaAdaptation, cand: DiscoveryCandidate | None) -> str:
         norm(d.source_novel_author_zh) == norm(cand.author_zh)
     if cand is not None and d.source_novel_author_zh and cand.author_zh and not author_ok:
         return "disputed"  # same title, different author: a homonym, not this work
-    official = [e for e in ev if e.get("kind") in ("official_credits", "official_announcement", "publisher")
-                and e.get("url") and e.get("credits_novel") and e.get("credits_author")]
+    official = [e for e in ev if e.get("credits_novel") and e.get("credits_author") and (
+        (e.get("kind") in ("official_credits", "official_announcement", "publisher") and e.get("url"))
+        or (e.get("kind") == "editor_review" and e.get("reviewed_by")))]  # a person checked the credits
     if title_ok and author_ok and official:
         return "confirmed"
     # probable: title AND author agree, and someone claims the adaptation (a dated source or the relationship

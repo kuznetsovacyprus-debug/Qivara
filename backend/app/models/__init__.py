@@ -1,3 +1,14 @@
+from app.models.adaptation import (  # noqa: E402
+    BatchOperation,
+    ClusterAnalyticsDaily,
+    ClusterMember,
+    Collection,
+    CollectionItem,
+    ContentCluster,
+    InboundEvent,
+    PremierePlan,
+    SignalObservation,
+)
 from app.models.ai import (  # noqa: E402
     AIModel,
     AIProfile,
@@ -24,6 +35,21 @@ from app.models.drama import (
     UserWatchState,
     VideoProvider,
     VideoSource,
+)
+from app.models.edition import (  # noqa: E402
+    BookDesignSystem,
+    ChapterPresentation,
+    DesignTemplate,
+    Edition,
+    EditionAsset,
+    QuoteCard,
+)
+from app.models.illustration import (  # noqa: E402
+    CharacterVisual,
+    IllustrationProfile,
+    IllustrationSlot,
+    MediaRef,
+    VisualSearchRequest,
 )
 from app.models.intake import ConsumerReceipt, ImportRun, OutboxEvent, StoryIntake
 from app.models.jobs import Job, JobEvent
@@ -71,6 +97,9 @@ __all__ = [
     "MetadataCache", "RegistryTitle", "Work", "WorkLocalization", "WorkSubscription",
     "Drama", "DramaImportJob", "DramaNovelLink", "Episode", "ProviderCheckResult", "ProviderCheckRun",
     "ProviderReport", "UserWatchState", "VideoProvider", "VideoSource",
+    "BookDesignSystem", "ChapterPresentation", "DesignTemplate", "Edition", "EditionAsset", "QuoteCard",
+    "CharacterVisual", "IllustrationProfile", "IllustrationSlot", "MediaRef", "VisualSearchRequest",
+    "BatchOperation", "Collection", "CollectionItem", "InboundEvent", "ClusterAnalyticsDaily", "ClusterMember", "ContentCluster", "PremierePlan", "SignalObservation",
     "AIProfile", "AIPromptVersion", "BenchmarkResult", "BenchmarkRun",
     "ChapterTranslation", "ParagraphAlignment", "TranslationRevision",
     "AnalysisRun", "Entity", "EntityAlias", "EntityLocalization", "EntityMention", "Fact", "KnowledgeState",

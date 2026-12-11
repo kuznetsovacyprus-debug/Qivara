@@ -96,6 +96,22 @@ def complete_with_model(model_id, req: AIRequest, purpose: str = "benchmark") ->
 REASONING_RESERVE_TOKENS = 16000
 
 
+def _image_cost(rules: dict | None, n: int, size: str | None) -> Decimal:
+    """Image models are priced per image in the catalog: price_rules {"per_image": 0.04,
+    "per_image_by_size": {"1536x1024": 0.06}}. No price -> no paid call (see _run)."""
+    r = rules or {}
+    unit = (r.get("per_image_by_size") or {}).get(size or "") or r.get("per_image") or 0
+    return Decimal(str(unit)) * n
+
+
+def _empty(req: AIRequest, resp: AIResponse) -> bool:
+    if req.operation == "embed":
+        return not resp.embeddings or not all(resp.embeddings)
+    if req.operation == "image":
+        return not resp.units
+    return not (resp.text or "").strip()
+
+
 def complete(req: AIRequest) -> AIResponse:
     """Run a request through the configured route. Raises BudgetExceeded / ProviderError."""
     with session_scope() as db:
@@ -116,6 +132,8 @@ def _run(req: AIRequest, snapshot: list, route_params: dict, route_max, prompt_v
     req_hash = hashlib.sha256(json.dumps([req.system, [m.content for m in req.messages]], ensure_ascii=False)
                               .encode()).hexdigest()
     errors: list[str] = []
+    spent = Decimal(0)  # paid calls that produced nothing usable (empty output), reported with the failure
+    spent_tokens = {"input": 0, "output": 0}
     for idx, (model_id, model_name, currency, pin0, pout0, pcached0, mmax, mparams, is_mock, cfg, kind, rules,
               rparams) in enumerate(snapshot):
         if not is_mock and not get_settings().ai_live_calls_enabled:
@@ -130,10 +148,16 @@ def _run(req: AIRequest, snapshot: list, route_params: dict, route_max, prompt_v
         # a gateway may ignore the off switch; the reserve is only a ceiling, unused tokens are not billed
         if want and ((mode == "on" and rp.get("on")) or rp.get("thinks_by_default")):
             want += REASONING_RESERVE_TOKENS
-        max_tokens = min(x for x in (want, route_max, mmax) if x)
-        est_in = estimate_tokens(prompt_text)
+        max_tokens = min(x for x in (want, route_max, mmax) if x) if req.operation == "chat" else 0
+        est_in = estimate_tokens(prompt_text + "\n".join(req.inputs))
         pin, pout, pcached = effective_prices(pin0, pout0, pcached0, rules, est_in)
-        est = cost(est_in, max_tokens, pin, pout)
+        if req.operation == "image":
+            if not is_mock and not (rules or {}).get("per_image"):
+                errors.append(f"{cfg.name}/{model_name}: no per-image price in the catalog")
+                continue  # never run a paid generation whose cost cannot be reserved
+            est = _image_cost(rules, len(req.inputs), req.image_size)
+        else:
+            est = cost(est_in, max_tokens, pin, pout)
         ledger = UsageLedger(
             id=uuid.uuid4(), created_at=utcnow(), status="reserved", provider_name=cfg.name, model_name=model_name,
             model_id=model_id, task_type=req.task_type, novel_id=req.novel_id, chapter_id=req.chapter_id,
@@ -145,7 +169,13 @@ def _run(req: AIRequest, snapshot: list, route_params: dict, route_max, prompt_v
         # reasoning switch: only where the model's catalog entry says how (models without a switch run as they are)
         params = {**mparams, **(rparams.get(mode) or {} if mode in ("off", "on") else {}), **route_params, **req.params}
         try:
-            resp = ADAPTERS[kind].complete(cfg, model_name, req, params, max_tokens)
+            ad = ADAPTERS[kind]
+            if req.operation == "embed":
+                resp = ad.embed(cfg, model_name, req, params)
+            elif req.operation == "image":
+                resp = ad.image(cfg, model_name, req, params)
+            else:
+                resp = ad.complete(cfg, model_name, req, params, max_tokens)
         except ProviderError as e:
             with session_scope() as db:
                 row = db.get(UsageLedger, ledger.id)
@@ -157,23 +187,30 @@ def _run(req: AIRequest, snapshot: list, route_params: dict, route_max, prompt_v
             log.warning("ai_call_failed", provider=cfg.name, model=model_name, code=e.code)
             continue
         pin, pout, pcached = effective_prices(pin0, pout0, pcached0, rules, resp.input_tokens)
-        actual = cost(resp.input_tokens, resp.output_tokens, pin, pout, resp.cached_input_tokens, pcached)
+        if req.operation == "image":
+            actual = _image_cost(rules, resp.units, req.image_size)
+        else:
+            actual = cost(resp.input_tokens, resp.output_tokens, pin, pout, resp.cached_input_tokens, pcached)
         with session_scope() as db:
             row = db.get(UsageLedger, ledger.id)
             row.status, row.settled_at, row.actual_cost = "settled", utcnow(), actual
             row.input_tokens, row.output_tokens, row.latency_ms = resp.input_tokens, resp.output_tokens, resp.latency_ms
             row.cached_input_tokens = resp.cached_input_tokens
-            if not (resp.text or "").strip():  # paid but unusable (e.g. the whole limit went to reasoning)
+            if _empty(req, resp):  # paid but unusable (e.g. the whole limit went to reasoning)
                 row.error = f"empty_output: {resp.output_tokens} output tokens, no answer text"
-        if not (resp.text or "").strip():
+        if _empty(req, resp):
             errors.append(f"{cfg.name}/{model_name}: empty_output ({resp.output_tokens} output tokens)")
+            spent += actual
+            spent_tokens["input"] += resp.input_tokens
+            spent_tokens["output"] += resp.output_tokens
             log.warning("ai_empty_output", provider=cfg.name, model=model_name, output_tokens=resp.output_tokens)
             continue
         resp.cost, resp.currency, resp.is_mock, resp.ledger_id = float(actual), currency, is_mock, ledger.id
         return resp
     raise ProviderError("All models for route failed: " + "; ".join(errors),
                         code="all_providers_failed" if not all("disabled" in e for e in errors) else "ai_live_calls_disabled",
-                        retryable=any("http_" in e or "timeout" in e or "network" in e for e in errors))
+                        retryable=any("http_" in e or "timeout" in e or "network" in e for e in errors),
+                        details={"spent_cost": str(spent), "spent_tokens": spent_tokens})
 
 
 __all__ = ["complete", "complete_with_model", "BudgetExceeded", "LiveCallsDisabled"]

@@ -30,6 +30,8 @@ dependencies = [
   "croniter>=2.0",
   "pypinyin>=0.51",  # Qivara Core: pinyin keys for title matching
   "opencc-python-reimplemented>=0.1.7",  # Qivara Core: simplified/traditional Chinese conversion
+  "pillow>=11",
+  "numpy>=2",
 ]
 
 [dependency-groups]

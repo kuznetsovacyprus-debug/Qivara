@@ -23,6 +23,12 @@ def _http_error(provider: str, status: int, body: str) -> ProviderError:
                          retryable=status in RETRYABLE_STATUS, details={"status": status})
 
 
+def _oa_content(m):
+    if not getattr(m, "images", None):
+        return m.content
+    return [{"type": "text", "text": m.content}] + [{"type": "image_url", "image_url": {"url": u}} for u in m.images]
+
+
 class OpenAICompatibleAdapter(ProviderAdapter):
     kind = "openai_compatible"
 
@@ -35,7 +41,7 @@ class OpenAICompatibleAdapter(ProviderAdapter):
         msgs = []
         if req.system:
             msgs.append({"role": "system", "content": req.system})
-        msgs += [{"role": m.role, "content": m.content} for m in req.messages]
+        msgs += [{"role": m.role, "content": _oa_content(m)} for m in req.messages]
         body = {"model": model_name, "messages": msgs, cfg.extra.get("max_tokens_field", "max_tokens"): max_tokens,
                 **body_params}
         if req.json_mode:
@@ -63,6 +69,60 @@ class OpenAICompatibleAdapter(ProviderAdapter):
         )
 
 
+    def _post(self, cfg, path: str, body: dict) -> tuple[dict, int]:
+        if not cfg.base_url:
+            raise ProviderError(f"Provider {cfg.name} has no base_url", code="config")
+        headers = {"Authorization": f"Bearer {cfg.api_key}", **cfg.extra.get("headers", {})}
+        t0 = time.monotonic()
+        try:
+            with httpx.Client(timeout=cfg.timeout, transport=self.transport) as c:
+                r = c.post(cfg.base_url.rstrip("/") + path, json=body, headers=headers)
+        except httpx.TimeoutException as e:
+            raise ProviderError(f"{cfg.name} timeout", code="timeout", retryable=True) from e
+        except httpx.HTTPError as e:
+            raise ProviderError(f"{cfg.name} network error: {e}", code="network", retryable=True) from e
+        if r.status_code != 200:
+            raise _http_error(cfg.name, r.status_code, r.text)
+        return r.json(), int((time.monotonic() - t0) * 1000)
+
+    def embed(self, cfg, model_name, req, body_params):
+        data, ms = self._post(cfg, "/embeddings", {"model": model_name, "input": req.inputs, **body_params})
+        vecs = [d.get("embedding") for d in sorted(data.get("data") or [], key=lambda d: d.get("index", 0))]
+        usage = data.get("usage") or {}
+        return AIResponse(text="", input_tokens=usage.get("prompt_tokens", usage.get("total_tokens", 0)),
+                          output_tokens=0, model_name=data.get("model", model_name), provider_name=cfg.name,
+                          latency_ms=ms, embeddings=vecs)
+
+    def image(self, cfg, model_name, req, body_params):
+        import base64
+
+        out, ms_total, usage_in, usage_out = [], 0, 0, 0
+        for prompt in req.inputs:
+            body = {"model": model_name, "prompt": prompt, "n": 1, **body_params}
+            if req.image_size:
+                body["size"] = req.image_size
+            data, ms = self._post(cfg, "/images/generations", body)
+            ms_total += ms
+            usage = data.get("usage") or {}
+            usage_in += usage.get("input_tokens", 0)
+            usage_out += usage.get("output_tokens", 0)
+            item = (data.get("data") or [{}])[0]
+            if item.get("b64_json"):
+                out.append(base64.b64decode(item["b64_json"]))
+            elif item.get("url"):  # some gateways return a short-lived URL instead of bytes
+                try:
+                    with httpx.Client(timeout=cfg.timeout, transport=self.transport) as c:
+                        rr = c.get(item["url"])
+                    out.append(rr.content if rr.status_code == 200 else b"")
+                except httpx.HTTPError:
+                    out.append(b"")
+            else:
+                out.append(b"")
+        return AIResponse(text="", input_tokens=usage_in, output_tokens=usage_out, model_name=model_name,
+                          provider_name=cfg.name, latency_ms=ms_total, images=out,
+                          units=sum(1 for b in out if b))
+
+
 class AnthropicAdapter(ProviderAdapter):
     kind = "anthropic"
 
@@ -84,7 +144,7 @@ class AnthropicAdapter(ProviderAdapter):
 
         client = self._client(cfg)
         kwargs = {"model": model_name, "max_tokens": max_tokens,
-                  "messages": [{"role": m.role, "content": m.content} for m in req.messages], **body_params}
+                  "messages": [{"role": m.role, "content": _an_content(m)} for m in req.messages], **body_params}
         if req.system:
             kwargs["system"] = req.system
         t0 = time.monotonic()
@@ -113,6 +173,20 @@ class AnthropicAdapter(ProviderAdapter):
             model_name=resp.model, provider_name=cfg.name, stop_reason=resp.stop_reason,
             latency_ms=int((time.monotonic() - t0) * 1000), cached_input_tokens=cached,
         )
+
+
+def _an_content(m):
+    if not getattr(m, "images", None):
+        return m.content
+    parts = []
+    for u in m.images:
+        if u.startswith("data:"):
+            head, data = u.split(",", 1)
+            parts.append({"type": "image", "source": {"type": "base64", "media_type": head[5:].split(";")[0],
+                                                       "data": data}})
+        else:
+            parts.append({"type": "image", "source": {"type": "url", "url": u}})
+    return parts + [{"type": "text", "text": m.content}]
 
 
 class GeminiAdapter(ProviderAdapter):
@@ -196,6 +270,41 @@ class MockAdapter(ProviderAdapter):
                           output_tokens=estimate_tokens(text), model_name=model_name, provider_name=cfg.name,
                           stop_reason="end_turn", latency_ms=1, is_mock=True)
 
+
+def _mock_embed(self, cfg, model_name, req, body_params):
+    from app.services.ai.pricing import estimate_tokens
+
+    dim = int(cfg.extra.get("embedding_dim", 64))
+    vecs = []
+    for t in req.inputs:  # deterministic bag-of-characters vector: similar texts get similar vectors
+        v = [0.0] * dim
+        for ch in t:
+            v[ord(ch) % dim] += 1.0
+        n = sum(x * x for x in v) ** 0.5 or 1.0
+        vecs.append([x / n for x in v])
+    return AIResponse(text="", input_tokens=sum(estimate_tokens(t) for t in req.inputs), output_tokens=0,
+                      model_name=model_name, provider_name=cfg.name, latency_ms=1, is_mock=True, embeddings=vecs)
+
+
+def _mock_image(self, cfg, model_name, req, body_params):
+    import io
+
+    from PIL import Image, ImageDraw
+
+    out = []
+    for p in req.inputs:  # a labelled placeholder, never presented as an illustration: lifecycle stays mock
+        w, h = (int(x) for x in (req.image_size or "320x180").split("x"))
+        img = Image.new("RGB", (w, h), (90, 90, 90))
+        ImageDraw.Draw(img).text((8, 8), "[MOCK] " + hashlib.sha256(p.encode()).hexdigest()[:8], fill=(255, 255, 255))
+        buf = io.BytesIO()
+        img.save(buf, "PNG")
+        out.append(buf.getvalue())
+    return AIResponse(text="", input_tokens=0, output_tokens=0, model_name=model_name, provider_name=cfg.name,
+                      latency_ms=1, is_mock=True, images=out, units=len(out))
+
+
+MockAdapter.embed = _mock_embed
+MockAdapter.image = _mock_image
 
 ADAPTERS: dict[str, ProviderAdapter] = {
     "openai_compatible": OpenAICompatibleAdapter(),
