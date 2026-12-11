@@ -1,0 +1,37 @@
+{
+  "_label": "MOCK DATA - synthetic test fixtures for the Provider Tester. Not real provider data. Never use in live reports.",
+  "providers": {
+    "mock_a": {
+      "simulate": {"Зимняя охота": "429", "Игра бездны": "timeout", "Пробуждение": "500"},
+      "items": [
+        {"id": "MOCK-A-001", "titles": ["Принцесса Чжаоян", "Princess Zhaoyang"], "expected_episodes": 3,
+         "region_rules": {"blocked": ["US"]},
+         "episodes": [
+           {"number": 1, "audio": ["zh"], "subs": ["ru", "en"], "studio": null, "quality": "1080p"},
+           {"number": 2, "audio": ["zh", "ru"], "subs": ["ru"], "studio": "MOCK Dub Studio", "quality": "1080p"},
+           {"number": 3, "audio": ["zh"], "subs": ["en"], "quality": "720p"}]},
+        {"id": "MOCK-A-002", "titles": ["Стальной лес"], "expected_episodes": 4,
+         "episodes": [{"number": 1, "audio": ["ru"], "subs": ["unknown"], "studio": "MOCK Voice"},
+                      {"number": 2, "audio": ["ru"], "subs": ["unknown"], "studio": "MOCK Voice"},
+                      {"number": 3, "audio": ["ru"], "subs": ["unknown"], "studio": "MOCK Voice", "full": false}]},
+        {"id": "MOCK-A-003", "titles": ["Мой господин Страус"], "embed": false,
+         "episodes": [{"number": 1}]},
+        {"id": "MOCK-A-004", "titles": ["Мо Ли"], "episodes": [{"number": 1}]},
+        {"id": "MOCK-A-005", "titles": ["Мо Ли"], "episodes": [{"number": 1}]},
+        {"id": "MOCK-A-SHORT-1", "titles": ["Невеста генерального директора (MOCK)"], "expected_episodes": 2,
+         "episodes": [{"number": 1, "audio": ["en"], "subs": ["en"]}, {"number": 2, "audio": ["en"], "subs": ["en"]}]}
+      ]
+    },
+    "mock_b": {
+      "simulate": {},
+      "items": [
+        {"id": "MOCK-B-001", "titles": ["Принцесса Чжаоян"], "expected_episodes": 3,
+         "episodes": [{"number": 1, "audio": ["en"], "subs": ["en"]}]},
+        {"id": "MOCK-B-002", "titles": ["Чаша весны"],
+         "episodes": [{"number": 1, "audio": ["zh"], "subs": ["ru"]}, {"number": 2, "audio": ["zh"], "subs": ["ru"]}]},
+        {"id": "MOCK-B-BAD", "titles": ["Южное бюро"], "embed_host_override": "evil.example",
+         "episodes": [{"number": 1}]}
+      ]
+    }
+  }
+}

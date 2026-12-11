@@ -1,0 +1,212 @@
+import uuid
+from datetime import datetime
+from decimal import Decimal
+
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint
+from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.models.base import Base, Timestamps, UUIDPk
+
+PROVIDER_KINDS = ("openai_compatible", "anthropic", "gemini", "mock")
+TASK_TYPES = (
+    "analysis", "entity_extraction", "translation_en", "translation_ru", "edit_en", "edit_ru",
+    "qa", "summary", "parser_config", "dna", "glossary", "plot_analysis", "seo",
+)
+REASONING_MODES = ("default", "off", "on")
+
+
+class AIProvider(UUIDPk, Timestamps, Base):
+    __tablename__ = "ai_providers"
+    name: Mapped[str] = mapped_column(String(100), unique=True)
+    kind: Mapped[str] = mapped_column(String(30))
+    base_url: Mapped[str | None] = mapped_column(String(500))
+    api_key_env: Mapped[str | None] = mapped_column(String(100))  # name of env var holding the key
+    api_key_enc: Mapped[str | None] = mapped_column(Text)  # or encrypted key stored in DB
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    is_mock: Mapped[bool] = mapped_column(Boolean, default=False)
+    extra: Mapped[dict] = mapped_column(JSONB, default=dict)  # headers, org ids, etc. (non-secret)
+    timeout_seconds: Mapped[int | None] = mapped_column(Integer)
+
+
+class AIModel(UUIDPk, Timestamps, Base):
+    __tablename__ = "ai_models"
+    __table_args__ = (UniqueConstraint("provider_id", "model_name"),)
+    provider_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("ai_providers.id", ondelete="CASCADE"))
+    model_name: Mapped[str] = mapped_column(String(200))
+    display_name: Mapped[str | None] = mapped_column(String(200))
+    currency: Mapped[str] = mapped_column(String(3), default="USD")
+    input_price_per_mtok: Mapped[Decimal] = mapped_column(Numeric(14, 6), default=0)
+    output_price_per_mtok: Mapped[Decimal] = mapped_column(Numeric(14, 6), default=0)
+    cached_input_price_per_mtok: Mapped[Decimal | None] = mapped_column(Numeric(14, 6))
+    context_window: Mapped[int] = mapped_column(Integer, default=128000)
+    max_output_tokens: Mapped[int] = mapped_column(Integer, default=8192)
+    default_params: Mapped[dict] = mapped_column(JSONB, default=dict)  # provider-specific body params
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    # {"tiers": [{"max_input_tokens": N, "input": p, "output": p, "cached": p}],
+    #  "peak": {"utc_windows": [["01:00", "04:00"]], "weekdays": [0, 1, 2, 3, 4], "multiplier": 2}}
+    price_rules: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
+    # body params that switch the model's reasoning: {"off": {"enable_thinking": false}, "on": {...}}; empty = no switch
+    reasoning_params: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
+    price_source: Mapped[str | None] = mapped_column(String(500))  # where the prices were read
+    price_checked_on: Mapped[str | None] = mapped_column(String(10))  # ISO date
+    tier: Mapped[str | None] = mapped_column(String(20))  # economy | balanced | premium (label only)
+    available: Mapped[bool | None] = mapped_column(Boolean)  # from the provider's model list; None = unchecked
+    availability_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    availability_note: Mapped[str | None] = mapped_column(String(500))
+
+
+class AITaskRoute(UUIDPk, Timestamps, Base):
+    """Which model handles which task type, with ordered fallbacks."""
+
+    __tablename__ = "ai_task_routes"
+    task_type: Mapped[str] = mapped_column(String(40), unique=True)
+    primary_model_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("ai_models.id", ondelete="RESTRICT"))
+    fallback_model_ids: Mapped[list] = mapped_column(JSONB, default=list)
+    max_output_tokens: Mapped[int | None] = mapped_column(Integer)
+    params: Mapped[dict] = mapped_column(JSONB, default=dict)
+    prompt_version: Mapped[str] = mapped_column(String(40), default="v1")
+    reasoning: Mapped[str] = mapped_column(String(10), default="default", server_default="default")  # default|off|on
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class Budget(UUIDPk, Timestamps, Base):
+    """Spending limit. scope: global | novel | locale | task_type. period: day | month | total."""
+
+    __tablename__ = "budgets"
+    __table_args__ = (UniqueConstraint("scope", "scope_value", "period", "currency"),)
+    scope: Mapped[str] = mapped_column(String(20))
+    scope_value: Mapped[str | None] = mapped_column(String(100))
+    period: Mapped[str] = mapped_column(String(10))
+    currency: Mapped[str] = mapped_column(String(3), default="USD")
+    limit_amount: Mapped[Decimal] = mapped_column(Numeric(14, 4))
+    alert_threshold_pct: Mapped[int] = mapped_column(Integer, default=80)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class UsageLedger(UUIDPk, Base):
+    """One row per AI call: reserved estimate first, then settled with actual usage."""
+
+    __tablename__ = "usage_ledger"
+    __table_args__ = (
+        Index("ix_usage_created", "created_at"),
+        Index("ix_usage_novel", "novel_id"),
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    settled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    status: Mapped[str] = mapped_column(String(20), default="reserved")  # reserved|settled|released|failed
+    provider_name: Mapped[str] = mapped_column(String(100))
+    model_name: Mapped[str] = mapped_column(String(200))
+    model_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    task_type: Mapped[str] = mapped_column(String(40))
+    novel_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    chapter_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    locale: Mapped[str | None] = mapped_column(String(5))
+    job_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    currency: Mapped[str] = mapped_column(String(3), default="USD")
+    estimated_cost: Mapped[Decimal] = mapped_column(Numeric(14, 6), default=0)
+    actual_cost: Mapped[Decimal | None] = mapped_column(Numeric(14, 6))
+    input_tokens: Mapped[int | None] = mapped_column(Integer)
+    output_tokens: Mapped[int | None] = mapped_column(Integer)
+    latency_ms: Mapped[int | None] = mapped_column(Integer)
+    is_mock: Mapped[bool] = mapped_column(Boolean, default=False)
+    prompt_version: Mapped[str | None] = mapped_column(String(40))
+    request_hash: Mapped[str | None] = mapped_column(String(64))
+    cached_input_tokens: Mapped[int | None] = mapped_column(Integer)
+    fallback_index: Mapped[int | None] = mapped_column(Integer)  # 0 = primary model of the route
+    purpose: Mapped[str | None] = mapped_column(String(20))  # production | benchmark | test
+    error: Mapped[str | None] = mapped_column(Text)
+
+
+class Notification(UUIDPk, Base):
+    __tablename__ = "notifications"
+    __table_args__ = (Index("ix_notifications_dedup", "dedup_key", "created_at"),)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    severity: Mapped[str] = mapped_column(String(10))  # info|warning|critical
+    category: Mapped[str] = mapped_column(String(40))  # rights|parser|api|budget|export|jobs|report
+    title: Mapped[str] = mapped_column(String(300))
+    body: Mapped[str] = mapped_column(Text)
+    dedup_key: Mapped[str | None] = mapped_column(String(200))
+    link: Mapped[str | None] = mapped_column(String(500))
+    channel: Mapped[str] = mapped_column(String(20), default="telegram")
+    status: Mapped[str] = mapped_column(String(20), default="pending")  # pending|sent|failed|suppressed|disabled
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    error: Mapped[str | None] = mapped_column(Text)
+
+
+class AIProfile(UUIDPk, Timestamps, Base):
+    """A production profile (Economy / Balanced / Premium): a full route set that can be applied at once."""
+
+    __tablename__ = "ai_profiles"
+    name: Mapped[str] = mapped_column(String(40), unique=True)
+    title: Mapped[str] = mapped_column(String(100))
+    description: Mapped[str | None] = mapped_column(Text)
+    # {task_type: {"primary": model_id, "fallbacks": [model_id], "params": {}, "max_output_tokens": n}}
+    routes: Mapped[dict] = mapped_column(JSONB, default=dict)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=False)
+    applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    applied_by: Mapped[str | None] = mapped_column(String(320))
+
+
+class AIPromptVersion(UUIDPk, Base):
+    """Every distinct system prompt seen per task and version (recorded on use; text kept for audit)."""
+
+    __tablename__ = "ai_prompt_versions"
+    __table_args__ = (UniqueConstraint("task_type", "prompt_version", "system_sha256"),)
+    task_type: Mapped[str] = mapped_column(String(40))
+    prompt_version: Mapped[str] = mapped_column(String(60))
+    system_sha256: Mapped[str] = mapped_column(String(64))
+    system_text: Mapped[str] = mapped_column(Text)
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    uses: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class BenchmarkRun(UUIDPk, Timestamps, Base):
+    """AI Benchmark Lab: the same source text through several models. Paid runs wait for owner approval."""
+
+    __tablename__ = "ai_benchmark_runs"
+    name: Mapped[str] = mapped_column(String(200))
+    status: Mapped[str] = mapped_column(String(20), default="awaiting_approval")
+    # awaiting_approval | approved | running | completed | failed | cancelled
+    locales: Mapped[list] = mapped_column(JSONB, default=list)
+    chapter_ids: Mapped[list] = mapped_column(JSONB, default=list)
+    custom_text: Mapped[str | None] = mapped_column(Text)  # instead of chapters: pasted authorized text
+    model_ids: Mapped[list] = mapped_column(JSONB, default=list)
+    include_edit: Mapped[bool] = mapped_column(Boolean, default=True)  # full chapter processing = draft + edit
+    reasoning: Mapped[str] = mapped_column(String(10), default="off", server_default="off")  # default|off|on
+    judge_model_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    estimated_cost: Mapped[Decimal] = mapped_column(Numeric(14, 6), default=0)
+    actual_cost: Mapped[Decimal] = mapped_column(Numeric(14, 6), default=0)
+    estimate_details: Mapped[dict] = mapped_column(JSONB, default=dict)
+    summary: Mapped[dict] = mapped_column(JSONB, default=dict)
+    created_by: Mapped[str | None] = mapped_column(String(320))
+    approved_by: Mapped[str | None] = mapped_column(String(320))
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    error: Mapped[str | None] = mapped_column(Text)
+
+
+class BenchmarkResult(UUIDPk, Base):
+    __tablename__ = "ai_benchmark_results"
+    __table_args__ = (Index("ix_benchmark_results_run", "run_id"),)
+    run_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("ai_benchmark_runs.id", ondelete="CASCADE"))
+    model_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    model_name: Mapped[str] = mapped_column(String(200))
+    provider_name: Mapped[str] = mapped_column(String(100))
+    locale: Mapped[str] = mapped_column(String(5))
+    chapter_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    status: Mapped[str] = mapped_column(String(15), default="pending")  # pending | done | failed
+    draft_blocks: Mapped[dict] = mapped_column(JSONB, default=dict)  # block_id -> text
+    final_blocks: Mapped[dict] = mapped_column(JSONB, default=dict)
+    metrics: Mapped[dict] = mapped_column(JSONB, default=dict)  # automatic: completeness, names, cost, speed ..
+    judge_scores: Mapped[dict] = mapped_column(JSONB, default=dict)  # criterion -> {score, note}
+    manual_scores: Mapped[dict] = mapped_column(JSONB, default=dict)  # criterion -> score, by a person
+    manual_by: Mapped[str | None] = mapped_column(String(320))
+    cost: Mapped[Decimal] = mapped_column(Numeric(14, 6), default=0)
+    input_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    cached_input_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    output_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    latency_ms: Mapped[int] = mapped_column(Integer, default=0)
+    error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

@@ -1,0 +1,12 @@
+.env
+backups/*.dump*
+backups/*.log
+**/.venv/
+**/__pycache__/
+**/node_modules/
+frontend/.next/
+.pytest_cache/
+.ruff_cache/
+*.sandbox-ca.crt
+dump.rdb
+celerybeat-schedule*

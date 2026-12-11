@@ -1,0 +1,709 @@
+{
+ "checked_on": "2026-12-10",
+ "note": "Prices in USD per 1M tokens as published by each provider on the date above. Base prices are the lowest rate; price_rules add peak-hour multipliers and input-size tiers. Edit in the admin (AI -> Models) when providers change prices. Verify before relying on them. Atlas Cloud publishes its live prices at its public model list; the availability check copies them over the file's values.",
+ "providers": [
+  {
+   "name": "Atlas Cloud",
+   "kind": "openai_compatible",
+   "base_url": "https://api.atlascloud.ai/v1",
+   "api_key_env": "ATLASCLOUD_API_KEY",
+   "timeout_seconds": 600,
+   "extra": {
+    "public_models_url": "https://api.atlascloud.ai/api/v1/models"
+   }
+  },
+  {
+   "name": "DeepSeek",
+   "kind": "openai_compatible",
+   "base_url": "https://api.deepseek.com",
+   "api_key_env": "DEEPSEEK_API_KEY",
+   "timeout_seconds": 600
+  },
+  {
+   "name": "Qwen (Alibaba Model Studio, intl)",
+   "kind": "openai_compatible",
+   "base_url": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+   "api_key_env": "DASHSCOPE_API_KEY",
+   "timeout_seconds": 600
+  },
+  {
+   "name": "OpenAI",
+   "kind": "openai_compatible",
+   "base_url": "https://api.openai.com/v1",
+   "api_key_env": "OPENAI_API_KEY",
+   "timeout_seconds": 600,
+   "extra": {
+    "max_tokens_field": "max_completion_tokens"
+   }
+  },
+  {
+   "name": "Anthropic",
+   "kind": "anthropic",
+   "base_url": null,
+   "api_key_env": "ANTHROPIC_API_KEY",
+   "timeout_seconds": 900
+  },
+  {
+   "name": "Google Gemini",
+   "kind": "gemini",
+   "base_url": "https://generativelanguage.googleapis.com/v1beta",
+   "api_key_env": "GEMINI_API_KEY",
+   "timeout_seconds": 600
+  }
+ ],
+ "models": [
+  {
+   "provider": "Atlas Cloud",
+   "model_name": "qwen/qwen3.5-flash",
+   "display_name": "Qwen3.5 Flash",
+   "tier": "economy",
+   "input": 0.1,
+   "cached": null,
+   "output": 0.4,
+   "context_window": 1000000,
+   "max_output_tokens": 65536,
+   "reasoning_params": {
+    "off": {
+     "enable_thinking": false
+    },
+    "on": {
+     "enable_thinking": true
+    }
+   },
+   "source": "https://www.atlascloud.ai/models/qwen",
+   "match_names": [
+    "Qwen3.5 Flash",
+    "Qwen 3.5 Flash"
+   ]
+  },
+  {
+   "provider": "Atlas Cloud",
+   "model_name": "qwen/qwen3.6-plus",
+   "display_name": "Qwen3.6 Plus",
+   "tier": "balanced",
+   "input": 0.325,
+   "cached": null,
+   "output": 1.95,
+   "context_window": 1000000,
+   "max_output_tokens": 65536,
+   "reasoning_params": {
+    "off": {
+     "enable_thinking": false
+    },
+    "on": {
+     "enable_thinking": true
+    }
+   },
+   "source": "https://www.atlascloud.ai/models/qwen",
+   "match_names": [
+    "Qwen3.6 Plus",
+    "Qwen 3.6 Plus"
+   ]
+  },
+  {
+   "provider": "Atlas Cloud",
+   "model_name": "qwen/qwen3.7-plus",
+   "display_name": "Qwen3.7 Plus",
+   "tier": "balanced",
+   "input": 0.4,
+   "cached": null,
+   "output": 1.6,
+   "context_window": 1000000,
+   "max_output_tokens": 65536,
+   "reasoning_params": {
+    "off": {
+     "enable_thinking": false
+    },
+    "on": {
+     "enable_thinking": true
+    }
+   },
+   "price_rules": {
+    "tiers": [
+     {
+      "max_input_tokens": 256000,
+      "input": 0.4,
+      "output": 1.6
+     },
+     {
+      "max_input_tokens": 1000000,
+      "input": 1.2,
+      "output": 4.8
+     }
+    ]
+   },
+   "source": "https://www.atlascloud.ai/models/qwen",
+   "match_names": [
+    "Qwen3.7 Plus",
+    "Qwen 3.7 Plus"
+   ]
+  },
+  {
+   "provider": "Atlas Cloud",
+   "model_name": "qwen/qwen3.8-max",
+   "display_name": "Qwen3.8 Max",
+   "tier": "premium",
+   "input": 2.0,
+   "cached": null,
+   "output": 6.0,
+   "context_window": 1000000,
+   "max_output_tokens": 131072,
+   "reasoning_params": {
+    "off": {
+     "enable_thinking": false
+    },
+    "on": {
+     "enable_thinking": true
+    }
+   },
+   "source": "https://www.atlascloud.ai/models/qwen",
+   "match_names": [
+    "Qwen3.8 Max",
+    "Qwen 3.8 Max"
+   ]
+  },
+  {
+   "provider": "Atlas Cloud",
+   "model_name": "deepseek-ai/deepseek-v4.1-flash",
+   "display_name": "DeepSeek V4.1 Flash",
+   "tier": "economy",
+   "input": 0.3,
+   "cached": 0.03,
+   "output": 1.2,
+   "context_window": 1048576,
+   "max_output_tokens": 393216,
+   "source": "https://api.atlascloud.ai/api/v1/models",
+   "reasoning_params": {
+    "off": {
+     "thinking": {
+      "type": "disabled"
+     }
+    },
+    "on": {
+     "thinking": {
+      "type": "enabled"
+     }
+    },
+    "thinks_by_default": true
+   }
+  },
+  {
+   "provider": "Atlas Cloud",
+   "model_name": "deepseek-ai/deepseek-v4-pro-0813",
+   "display_name": "DeepSeek V4 Pro 0813",
+   "tier": "premium",
+   "input": 1.32,
+   "cached": 0.132,
+   "output": 3.96,
+   "context_window": 1048576,
+   "max_output_tokens": 393216,
+   "source": "https://api.atlascloud.ai/api/v1/models",
+   "reasoning_params": {
+    "off": {
+     "thinking": {
+      "type": "disabled"
+     }
+    },
+    "on": {
+     "thinking": {
+      "type": "enabled"
+     }
+    },
+    "thinks_by_default": true
+   }
+  },
+  {
+   "provider": "DeepSeek",
+   "model_name": "deepseek-flash",
+   "display_name": "DeepSeek V4.1 Flash",
+   "tier": "economy",
+   "input": 0.15,
+   "cached": 0.003,
+   "output": 0.6,
+   "context_window": 1000000,
+   "max_output_tokens": 384000,
+   "price_rules": {
+    "peak": {
+     "utc_windows": [
+      [
+       "01:00",
+       "04:00"
+      ],
+      [
+       "06:00",
+       "10:00"
+      ]
+     ],
+     "weekdays": [
+      0,
+      1,
+      2,
+      3,
+      4
+     ],
+     "multiplier": 2
+    }
+   },
+   "source": "https://api-docs.deepseek.com/quick_start/pricing",
+   "reasoning_params": {
+    "off": {
+     "thinking": {
+      "type": "disabled"
+     }
+    },
+    "on": {
+     "thinking": {
+      "type": "enabled"
+     }
+    },
+    "thinks_by_default": true
+   }
+  },
+  {
+   "provider": "DeepSeek",
+   "model_name": "deepseek-v4-pro",
+   "display_name": "DeepSeek V4 Pro",
+   "tier": "balanced",
+   "input": 0.66,
+   "cached": 0.022,
+   "output": 1.98,
+   "context_window": 1000000,
+   "max_output_tokens": 384000,
+   "price_rules": {
+    "peak": {
+     "utc_windows": [
+      [
+       "01:00",
+       "04:00"
+      ],
+      [
+       "06:00",
+       "10:00"
+      ]
+     ],
+     "weekdays": [
+      0,
+      1,
+      2,
+      3,
+      4
+     ],
+     "multiplier": 2
+    }
+   },
+   "source": "https://api-docs.deepseek.com/quick_start/pricing",
+   "reasoning_params": {
+    "off": {
+     "thinking": {
+      "type": "disabled"
+     }
+    },
+    "on": {
+     "thinking": {
+      "type": "enabled"
+     }
+    },
+    "thinks_by_default": true
+   }
+  },
+  {
+   "provider": "Qwen (Alibaba Model Studio, intl)",
+   "model_name": "qwen3.7-plus",
+   "display_name": "Qwen 3.7 Plus",
+   "tier": "economy",
+   "input": 0.4,
+   "cached": null,
+   "output": 1.6,
+   "context_window": 1000000,
+   "max_output_tokens": 65536,
+   "price_rules": {
+    "tiers": [
+     {
+      "max_input_tokens": 256000,
+      "input": 0.4,
+      "output": 1.6
+     },
+     {
+      "max_input_tokens": 1000000,
+      "input": 1.2,
+      "output": 4.8
+     }
+    ]
+   },
+   "source": "https://www.alibabacloud.com/help/en/model-studio/model-pricing"
+  },
+  {
+   "provider": "Qwen (Alibaba Model Studio, intl)",
+   "model_name": "qwen4-max",
+   "display_name": "Qwen 4 Max",
+   "tier": "premium",
+   "input": 1.5,
+   "cached": null,
+   "output": 4.5,
+   "context_window": 1000000,
+   "max_output_tokens": 65536,
+   "source": "https://www.alibabacloud.com/help/en/model-studio/model-pricing"
+  },
+  {
+   "provider": "OpenAI",
+   "model_name": "gpt-6-luna",
+   "display_name": "GPT-6 Luna",
+   "tier": "economy",
+   "input": 0.1,
+   "cached": 0.01,
+   "output": 0.5,
+   "context_window": 1050000,
+   "max_output_tokens": 128000,
+   "source": "https://developers.openai.com/api/docs/pricing",
+   "note": "the pricing page shows two rates; the higher one is used until verified"
+  },
+  {
+   "provider": "OpenAI",
+   "model_name": "gpt-6.2-sol",
+   "display_name": "GPT-6.2 Sol",
+   "tier": "balanced",
+   "input": 2.0,
+   "cached": 0.1,
+   "output": 10.0,
+   "context_window": 1050000,
+   "max_output_tokens": 128000,
+   "source": "https://developers.openai.com/api/docs/pricing"
+  },
+  {
+   "provider": "OpenAI",
+   "model_name": "gpt-6.2-astra",
+   "display_name": "GPT-6.2 Astra",
+   "tier": "premium",
+   "input": 8.0,
+   "cached": 0.4,
+   "output": 40.0,
+   "context_window": 1050000,
+   "max_output_tokens": 128000,
+   "source": "https://developers.openai.com/api/docs/pricing"
+  },
+  {
+   "provider": "Anthropic",
+   "model_name": "claude-haiku-5-5",
+   "display_name": "Claude Haiku 5.5",
+   "tier": "economy",
+   "input": 0.1,
+   "cached": null,
+   "output": 0.5,
+   "context_window": 1000000,
+   "max_output_tokens": 128000,
+   "price_rules": {
+    "tiers": [
+     {
+      "max_input_tokens": 100000,
+      "input": 0.1,
+      "output": 0.5
+     },
+     {
+      "max_input_tokens": 1000000,
+      "input": 0.5,
+      "output": 2.5
+     }
+    ]
+   },
+   "source": "https://platform.claude.com/docs/en/about-claude/pricing"
+  },
+  {
+   "provider": "Anthropic",
+   "model_name": "claude-sonnet-5-5",
+   "display_name": "Claude Sonnet 5.5",
+   "tier": "balanced",
+   "input": 2.0,
+   "cached": 0.1,
+   "output": 10.0,
+   "context_window": 1000000,
+   "max_output_tokens": 128000,
+   "source": "https://platform.claude.com/docs/en/about-claude/pricing"
+  },
+  {
+   "provider": "Anthropic",
+   "model_name": "claude-opus-5-5",
+   "display_name": "Claude Opus 5.5",
+   "tier": "premium",
+   "input": 4.0,
+   "cached": 0.2,
+   "output": 20.0,
+   "context_window": 1000000,
+   "max_output_tokens": 128000,
+   "source": "https://platform.claude.com/docs/en/about-claude/pricing"
+  },
+  {
+   "provider": "Google Gemini",
+   "model_name": "gemini-3.1-flash-lite",
+   "display_name": "Gemini 3.1 Flash-Lite",
+   "tier": "economy",
+   "input": 0.25,
+   "cached": 0.025,
+   "output": 1.5,
+   "context_window": 1000000,
+   "max_output_tokens": 65536,
+   "source": "https://ai.google.dev/gemini-api/docs/pricing"
+  },
+  {
+   "provider": "Google Gemini",
+   "model_name": "gemini-3.5-flash",
+   "display_name": "Gemini 3.5 Flash",
+   "tier": "balanced",
+   "input": 1.5,
+   "cached": 0.15,
+   "output": 9.0,
+   "context_window": 1000000,
+   "max_output_tokens": 65536,
+   "source": "https://ai.google.dev/gemini-api/docs/pricing"
+  },
+  {
+   "provider": "Google Gemini",
+   "model_name": "gemini-3.1-pro-preview",
+   "display_name": "Gemini 3.1 Pro (preview)",
+   "tier": "premium",
+   "input": 2.0,
+   "cached": 0.2,
+   "output": 12.0,
+   "context_window": 1000000,
+   "max_output_tokens": 65536,
+   "price_rules": {
+    "tiers": [
+     {
+      "max_input_tokens": 200000,
+      "input": 2.0,
+      "output": 12.0
+     }
+    ]
+   },
+   "source": "https://ai.google.dev/gemini-api/docs/pricing"
+  }
+ ],
+ "profiles": {
+  "balanced": {
+   "title": "Balanced (owner's initial Atlas config)",
+   "description": "Owner's configuration of 2026-12-10 on Atlas Cloud: Qwen 3.5 Flash for analysis, memory, glossary and SEO; Qwen 3.7 Plus for CN→RU/EN translation and literary editing; DeepSeek for independent QA; Qwen 3.6 Plus for complex plot and relationship analysis; Qwen 3.8 Max as the reserve for hard cases.",
+   "default": {
+    "primary": "qwen/qwen3.5-flash",
+    "fallbacks": [
+     "qwen/qwen3.7-plus",
+     "qwen/qwen3.8-max"
+    ],
+    "reasoning": "off"
+   },
+   "routes": {
+    "analysis": {
+     "primary": "qwen/qwen3.5-flash",
+     "fallbacks": [
+      "qwen/qwen3.6-plus",
+      "qwen/qwen3.8-max"
+     ],
+     "reasoning": "off"
+    },
+    "entity_extraction": {
+     "primary": "qwen/qwen3.5-flash",
+     "fallbacks": [
+      "qwen/qwen3.6-plus",
+      "qwen/qwen3.8-max"
+     ],
+     "reasoning": "off"
+    },
+    "glossary": {
+     "primary": "qwen/qwen3.5-flash",
+     "fallbacks": [
+      "qwen/qwen3.7-plus",
+      "qwen/qwen3.8-max"
+     ],
+     "reasoning": "off"
+    },
+    "seo": {
+     "primary": "qwen/qwen3.5-flash",
+     "fallbacks": [
+      "qwen/qwen3.7-plus",
+      "qwen/qwen3.8-max"
+     ],
+     "reasoning": "off"
+    },
+    "summary": {
+     "primary": "qwen/qwen3.5-flash",
+     "fallbacks": [
+      "qwen/qwen3.7-plus",
+      "qwen/qwen3.8-max"
+     ],
+     "reasoning": "off"
+    },
+    "dna": {
+     "primary": "qwen/qwen3.5-flash",
+     "fallbacks": [
+      "qwen/qwen3.6-plus",
+      "qwen/qwen3.8-max"
+     ],
+     "reasoning": "off"
+    },
+    "parser_config": {
+     "primary": "qwen/qwen3.5-flash",
+     "fallbacks": [
+      "qwen/qwen3.7-plus",
+      "qwen/qwen3.8-max"
+     ],
+     "reasoning": "off"
+    },
+    "plot_analysis": {
+     "primary": "qwen/qwen3.6-plus",
+     "fallbacks": [
+      "qwen/qwen3.8-max"
+     ],
+     "reasoning": "on"
+    },
+    "translation_ru": {
+     "primary": "qwen/qwen3.7-plus",
+     "fallbacks": [
+      "qwen/qwen3.8-max"
+     ],
+     "reasoning": "off"
+    },
+    "translation_en": {
+     "primary": "qwen/qwen3.7-plus",
+     "fallbacks": [
+      "qwen/qwen3.8-max"
+     ],
+     "reasoning": "off"
+    },
+    "edit_ru": {
+     "primary": "qwen/qwen3.7-plus",
+     "fallbacks": [
+      "qwen/qwen3.8-max"
+     ],
+     "reasoning": "off"
+    },
+    "edit_en": {
+     "primary": "qwen/qwen3.7-plus",
+     "fallbacks": [
+      "qwen/qwen3.8-max"
+     ],
+     "reasoning": "off"
+    },
+    "qa": {
+     "primary": "deepseek-ai/deepseek-v4.1-flash",
+     "fallbacks": [
+      "deepseek-ai/deepseek-v4-pro-0813",
+      "qwen/qwen3.8-max"
+     ],
+     "reasoning": "default"
+    }
+   }
+  },
+  "economy": {
+   "title": "Economy",
+   "description": "Cheapest on Atlas Cloud: Qwen 3.5 Flash everywhere except editing (Qwen 3.7 Plus); DeepSeek V4.1 Flash for QA; Qwen 3.7 Plus / 3.8 Max as reserves.",
+   "default": {
+    "primary": "qwen/qwen3.5-flash",
+    "fallbacks": [
+     "qwen/qwen3.7-plus",
+     "qwen/qwen3.8-max"
+    ],
+    "reasoning": "off"
+   },
+   "routes": {
+    "plot_analysis": {
+     "primary": "qwen/qwen3.6-plus",
+     "fallbacks": [
+      "qwen/qwen3.8-max"
+     ],
+     "reasoning": "default"
+    },
+    "edit_ru": {
+     "primary": "qwen/qwen3.7-plus",
+     "fallbacks": [
+      "qwen/qwen3.8-max"
+     ],
+     "reasoning": "off"
+    },
+    "edit_en": {
+     "primary": "qwen/qwen3.7-plus",
+     "fallbacks": [
+      "qwen/qwen3.8-max"
+     ],
+     "reasoning": "off"
+    },
+    "qa": {
+     "primary": "deepseek-ai/deepseek-v4.1-flash",
+     "fallbacks": [
+      "qwen/qwen3.7-plus",
+      "qwen/qwen3.8-max"
+     ],
+     "reasoning": "default"
+    }
+   }
+  },
+  "premium": {
+   "title": "Premium",
+   "description": "Higher quality on Atlas Cloud: Qwen 3.7 Plus drafts, Qwen 3.8 Max literary editing and plot analysis, DeepSeek V4 Pro for QA.",
+   "default": {
+    "primary": "qwen/qwen3.5-flash",
+    "fallbacks": [
+     "qwen/qwen3.7-plus",
+     "qwen/qwen3.8-max"
+    ],
+    "reasoning": "off"
+   },
+   "routes": {
+    "analysis": {
+     "primary": "qwen/qwen3.6-plus",
+     "fallbacks": [
+      "qwen/qwen3.8-max"
+     ],
+     "reasoning": "off"
+    },
+    "entity_extraction": {
+     "primary": "qwen/qwen3.6-plus",
+     "fallbacks": [
+      "qwen/qwen3.8-max"
+     ],
+     "reasoning": "off"
+    },
+    "plot_analysis": {
+     "primary": "qwen/qwen3.8-max",
+     "fallbacks": [
+      "qwen/qwen3.6-plus"
+     ],
+     "reasoning": "on"
+    },
+    "translation_ru": {
+     "primary": "qwen/qwen3.7-plus",
+     "fallbacks": [
+      "qwen/qwen3.8-max"
+     ],
+     "reasoning": "off"
+    },
+    "translation_en": {
+     "primary": "qwen/qwen3.7-plus",
+     "fallbacks": [
+      "qwen/qwen3.8-max"
+     ],
+     "reasoning": "off"
+    },
+    "edit_ru": {
+     "primary": "qwen/qwen3.8-max",
+     "fallbacks": [
+      "qwen/qwen3.7-plus"
+     ],
+     "reasoning": "off"
+    },
+    "edit_en": {
+     "primary": "qwen/qwen3.8-max",
+     "fallbacks": [
+      "qwen/qwen3.7-plus"
+     ],
+     "reasoning": "off"
+    },
+    "qa": {
+     "primary": "deepseek-ai/deepseek-v4-pro-0813",
+     "fallbacks": [
+      "deepseek-ai/deepseek-v4.1-flash",
+      "qwen/qwen3.8-max"
+     ],
+     "reasoning": "default"
+    }
+   }
+  }
+ }
+}

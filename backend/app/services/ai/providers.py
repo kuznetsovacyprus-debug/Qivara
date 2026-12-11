@@ -1,0 +1,315 @@
+"""Provider adapters. Real adapters perform HTTP calls only when the router allows live calls.
+
+* openai_compatible: any /chat/completions API (OpenAI, DeepSeek, Qwen DashScope compatible mode, ...).
+* anthropic: Claude Messages API through the official `anthropic` SDK.
+* gemini: Google Generative Language API generateContent.
+* mock: deterministic, offline. For development and tests only; every call is flagged is_mock.
+"""
+import hashlib
+import json
+import time
+from collections.abc import Callable
+
+import httpx
+
+from app.core.errors import ProviderError
+from app.services.ai.base import AIRequest, AIResponse, ProviderAdapter, ProviderConfig
+
+RETRYABLE_STATUS = {408, 409, 425, 429, 500, 502, 503, 504, 529}
+
+
+def _http_error(provider: str, status: int, body: str) -> ProviderError:
+    return ProviderError(f"{provider} HTTP {status}: {body[:300]}", code=f"http_{status}",
+                         retryable=status in RETRYABLE_STATUS, details={"status": status})
+
+
+class OpenAICompatibleAdapter(ProviderAdapter):
+    kind = "openai_compatible"
+
+    def __init__(self, transport: httpx.BaseTransport | None = None):
+        self.transport = transport
+
+    def complete(self, cfg, model_name, req, body_params, max_tokens):
+        if not cfg.base_url:
+            raise ProviderError(f"Provider {cfg.name} has no base_url", code="config")
+        msgs = []
+        if req.system:
+            msgs.append({"role": "system", "content": req.system})
+        msgs += [{"role": m.role, "content": m.content} for m in req.messages]
+        body = {"model": model_name, "messages": msgs, cfg.extra.get("max_tokens_field", "max_tokens"): max_tokens,
+                **body_params}
+        if req.json_mode:
+            body.setdefault("response_format", {"type": "json_object"})
+        headers = {"Authorization": f"Bearer {cfg.api_key}", **cfg.extra.get("headers", {})}
+        t0 = time.monotonic()
+        try:
+            with httpx.Client(timeout=cfg.timeout, transport=self.transport) as c:
+                r = c.post(cfg.base_url.rstrip("/") + "/chat/completions", json=body, headers=headers)
+        except httpx.TimeoutException as e:
+            raise ProviderError(f"{cfg.name} timeout", code="timeout", retryable=True) from e
+        except httpx.HTTPError as e:
+            raise ProviderError(f"{cfg.name} network error: {e}", code="network", retryable=True) from e
+        if r.status_code != 200:
+            raise _http_error(cfg.name, r.status_code, r.text)
+        data = r.json()
+        choice = (data.get("choices") or [{}])[0]
+        usage = data.get("usage") or {}
+        cached = (usage.get("prompt_tokens_details") or {}).get("cached_tokens", 0) or usage.get("prompt_cache_hit_tokens", 0)
+        return AIResponse(
+            text=(choice.get("message") or {}).get("content") or "", input_tokens=usage.get("prompt_tokens", 0),
+            output_tokens=usage.get("completion_tokens", 0), model_name=data.get("model", model_name),
+            provider_name=cfg.name, stop_reason=choice.get("finish_reason"),
+            latency_ms=int((time.monotonic() - t0) * 1000), cached_input_tokens=cached or 0,
+        )
+
+
+class AnthropicAdapter(ProviderAdapter):
+    kind = "anthropic"
+
+    def __init__(self, client_factory: Callable | None = None):
+        self.client_factory = client_factory
+
+    def _client(self, cfg: ProviderConfig):
+        if self.client_factory:
+            return self.client_factory(cfg)
+        import anthropic
+
+        kw = {"api_key": cfg.api_key, "timeout": cfg.timeout, "max_retries": int(cfg.extra.get("max_retries", 2))}
+        if cfg.base_url:
+            kw["base_url"] = cfg.base_url
+        return anthropic.Anthropic(**kw)
+
+    def complete(self, cfg, model_name, req, body_params, max_tokens):
+        import anthropic
+
+        client = self._client(cfg)
+        kwargs = {"model": model_name, "max_tokens": max_tokens,
+                  "messages": [{"role": m.role, "content": m.content} for m in req.messages], **body_params}
+        if req.system:
+            kwargs["system"] = req.system
+        t0 = time.monotonic()
+        try:
+            if max_tokens > 16000:  # long outputs: stream so the SDK's long-request guard never refuses
+                with client.messages.stream(**kwargs) as stream:
+                    resp = stream.get_final_message()
+            else:
+                resp = client.messages.create(**kwargs)
+        except anthropic.RateLimitError as e:
+            raise ProviderError(f"{cfg.name} rate limited", code="http_429", retryable=True) from e
+        except anthropic.APIStatusError as e:
+            raise _http_error(cfg.name, e.status_code, str(e)) from e
+        except anthropic.APITimeoutError as e:
+            raise ProviderError(f"{cfg.name} timeout", code="timeout", retryable=True) from e
+        except anthropic.APIConnectionError as e:
+            raise ProviderError(f"{cfg.name} connection error", code="network", retryable=True) from e
+        if resp.stop_reason == "refusal":
+            raise ProviderError(f"{cfg.name} declined the request (refusal)", code="refusal", retryable=False)
+        text = "".join(b.text for b in resp.content if getattr(b, "type", None) == "text")
+        u = resp.usage
+        cached = getattr(u, "cache_read_input_tokens", 0) or 0
+        created = getattr(u, "cache_creation_input_tokens", 0) or 0
+        return AIResponse(
+            text=text, input_tokens=(u.input_tokens or 0) + cached + created, output_tokens=u.output_tokens or 0,
+            model_name=resp.model, provider_name=cfg.name, stop_reason=resp.stop_reason,
+            latency_ms=int((time.monotonic() - t0) * 1000), cached_input_tokens=cached,
+        )
+
+
+class GeminiAdapter(ProviderAdapter):
+    kind = "gemini"
+
+    def __init__(self, transport: httpx.BaseTransport | None = None):
+        self.transport = transport
+
+    def complete(self, cfg, model_name, req, body_params, max_tokens):
+        base = (cfg.base_url or "https://generativelanguage.googleapis.com/v1beta").rstrip("/")
+        contents = [{"role": "model" if m.role == "assistant" else "user", "parts": [{"text": m.content}]}
+                    for m in req.messages]
+        gen = {"maxOutputTokens": max_tokens, **body_params.get("generationConfig", {})}
+        if req.json_mode:
+            gen.setdefault("responseMimeType", "application/json")
+        body = {"contents": contents, "generationConfig": gen,
+                **{k: v for k, v in body_params.items() if k != "generationConfig"}}
+        if req.system:
+            body["systemInstruction"] = {"parts": [{"text": req.system}]}
+        t0 = time.monotonic()
+        try:
+            with httpx.Client(timeout=cfg.timeout, transport=self.transport) as c:
+                r = c.post(f"{base}/models/{model_name}:generateContent", json=body,
+                           headers={"x-goog-api-key": cfg.api_key or ""})
+        except httpx.TimeoutException as e:
+            raise ProviderError(f"{cfg.name} timeout", code="timeout", retryable=True) from e
+        except httpx.HTTPError as e:
+            raise ProviderError(f"{cfg.name} network error: {e}", code="network", retryable=True) from e
+        if r.status_code != 200:
+            raise _http_error(cfg.name, r.status_code, r.text)
+        data = r.json()
+        cands = data.get("candidates") or []
+        if not cands:
+            fb = data.get("promptFeedback", {})
+            raise ProviderError(f"{cfg.name} returned no candidates: {fb}", code="blocked", retryable=False)
+        parts = (cands[0].get("content") or {}).get("parts") or []
+        um = data.get("usageMetadata") or {}
+        return AIResponse(
+            text="".join(p.get("text", "") for p in parts), input_tokens=um.get("promptTokenCount", 0),
+            output_tokens=um.get("candidatesTokenCount", 0) + um.get("thoughtsTokenCount", 0),
+            model_name=model_name, provider_name=cfg.name, stop_reason=cands[0].get("finishReason"),
+            latency_ms=int((time.monotonic() - t0) * 1000), cached_input_tokens=um.get("cachedContentTokenCount", 0),
+        )
+
+
+MockResponder = Callable[[AIRequest], str]
+_mock_responders: dict[str, MockResponder] = {}
+
+
+def register_mock_responder(task_type: str, fn: MockResponder) -> None:
+    """Tests and development fixtures can script mock output per task type."""
+    _mock_responders[task_type] = fn
+
+
+def clear_mock_responders() -> None:
+    _mock_responders.clear()
+
+
+class MockAdapter(ProviderAdapter):
+    """Deterministic offline provider. NOT a translation engine: output is labelled [MOCK]."""
+
+    kind = "mock"
+    is_mock = True
+
+    def complete(self, cfg, model_name, req, body_params, max_tokens):
+        if cfg.extra.get("fail_with_status"):
+            st = int(cfg.extra["fail_with_status"])
+            raise _http_error(cfg.name, st, "mock configured failure")
+        prompt = "\n".join(m.content for m in req.messages)
+        fn = _mock_responders.get(req.task_type)
+        if fn:
+            text = fn(req)
+        elif req.json_mode:
+            text = json.dumps({"mock": True, "task_type": req.task_type,
+                               "digest": hashlib.sha256(prompt.encode()).hexdigest()[:16]})
+        else:
+            text = f"[MOCK {req.task_type}] " + hashlib.sha256(prompt.encode()).hexdigest()[:16]
+        from app.services.ai.pricing import estimate_tokens
+
+        return AIResponse(text=text, input_tokens=estimate_tokens((req.system or "") + prompt),
+                          output_tokens=estimate_tokens(text), model_name=model_name, provider_name=cfg.name,
+                          stop_reason="end_turn", latency_ms=1, is_mock=True)
+
+
+ADAPTERS: dict[str, ProviderAdapter] = {
+    "openai_compatible": OpenAICompatibleAdapter(),
+    "anthropic": AnthropicAdapter(),
+    "gemini": GeminiAdapter(),
+    "mock": MockAdapter(),
+}
+
+
+# ---------------------------------------------------------------- free availability checks (no generation)
+
+def list_models(kind: str, cfg: ProviderConfig, transport: httpx.BaseTransport | None = None) -> list[dict]:
+    """The provider's own model list. Costs nothing: no tokens are generated. Keys go only in headers and
+    never appear in returned data or errors."""
+    if kind == "mock":
+        return [{"id": "mock-model"}]
+    if kind == "openai_compatible" and cfg.extra.get("public_models_url"):
+        try:
+            with httpx.Client(timeout=min(cfg.timeout, 30), transport=transport) as c:
+                return _gateway_models(c, cfg)
+        except httpx.TimeoutException as e:
+            raise ProviderError(f"{cfg.name} timeout", code="timeout", retryable=True) from e
+        except httpx.HTTPError as e:
+            raise ProviderError(f"{cfg.name} network error: {type(e).__name__}", code="network", retryable=True) from e
+    if not cfg.api_key:
+        raise ProviderError(f"{cfg.name}: API key not configured", code="no_key")
+    try:
+        with httpx.Client(timeout=min(cfg.timeout, 30), transport=transport) as c:
+            if kind == "openai_compatible":
+                if not cfg.base_url:
+                    raise ProviderError(f"Provider {cfg.name} has no base_url", code="config")
+                r = c.get(cfg.base_url.rstrip("/") + "/models",
+                          headers={"Authorization": f"Bearer {cfg.api_key}", **cfg.extra.get("headers", {})})
+                if r.status_code != 200:
+                    raise _http_error(cfg.name, r.status_code, r.text)
+                return [{"id": m.get("id"), "owned_by": m.get("owned_by")} for m in r.json().get("data") or []]
+            if kind == "anthropic":
+                base = (cfg.base_url or "https://api.anthropic.com").rstrip("/")
+                out, after = [], None
+                for _ in range(10):
+                    params = {"limit": 1000, **({"after_id": after} if after else {})}
+                    r = c.get(f"{base}/v1/models", params=params,
+                              headers={"x-api-key": cfg.api_key, "anthropic-version": "2023-06-01"})
+                    if r.status_code != 200:
+                        raise _http_error(cfg.name, r.status_code, r.text)
+                    d = r.json()
+                    out += [{"id": m.get("id"), "display_name": m.get("display_name"),
+                             "context_window": m.get("max_input_tokens"), "max_output_tokens": m.get("max_tokens")}
+                            for m in d.get("data") or []]
+                    if not d.get("has_more"):
+                        break
+                    after = d.get("last_id")
+                return out
+            if kind == "gemini":
+                base = (cfg.base_url or "https://generativelanguage.googleapis.com/v1beta").rstrip("/")
+                out, token = [], None
+                for _ in range(10):
+                    r = c.get(f"{base}/models", params={"pageSize": 1000, **({"pageToken": token} if token else {})},
+                              headers={"x-goog-api-key": cfg.api_key})
+                    if r.status_code != 200:
+                        raise _http_error(cfg.name, r.status_code, r.text)
+                    d = r.json()
+                    out += [{"id": (m.get("name") or "").removeprefix("models/"), "display_name": m.get("displayName"),
+                             "context_window": m.get("inputTokenLimit"), "max_output_tokens": m.get("outputTokenLimit")}
+                            for m in d.get("models") or []
+                            if "generateContent" in (m.get("supportedGenerationMethods") or [])]
+                    token = d.get("nextPageToken")
+                    if not token:
+                        break
+                return out
+    except httpx.TimeoutException as e:
+        raise ProviderError(f"{cfg.name} timeout", code="timeout", retryable=True) from e
+    except httpx.HTTPError as e:
+        raise ProviderError(f"{cfg.name} network error: {type(e).__name__}", code="network", retryable=True) from e
+    raise ProviderError(f"unknown provider kind {kind}", code="config")
+
+
+def _gateway_models(c: httpx.Client, cfg: ProviderConfig) -> list[dict]:
+    """Gateways such as Atlas Cloud publish their catalog (ids, prices, limits) without a key. The key itself
+    is then checked against the authenticated model list when the gateway offers one."""
+    r = c.get(cfg.extra["public_models_url"])
+    if r.status_code != 200:
+        raise _http_error(cfg.name, r.status_code, r.text)
+    data = r.json()
+    items = data.get("data") if isinstance(data, dict) else data
+    out = []
+    for m in items or []:
+        mid = m.get("model") or m.get("id")
+        if not mid or m.get("display_console") is False:
+            continue
+        typ = (m.get("type") or "").lower()
+        if typ and typ not in ("text", "llm", "chat"):
+            continue
+
+        def num(m, *keys):
+            for k in keys:
+                v = m.get(k)
+                if v not in (None, ""):
+                    try:
+                        return float(v)
+                    except (TypeError, ValueError):
+                        return None
+            return None
+
+        out.append({"id": mid, "display_name": m.get("display_name") or m.get("name"),
+                    "input": num(m, "input_price", "inputPrice"), "output": num(m, "output_price", "outputPrice"),
+                    "cached": num(m, "cache_price", "cached_price"), "context_window": m.get("context_length"),
+                    "max_output_tokens": m.get("max_completion_tokens"), "features": m.get("supported_features")})
+    key_check = None
+    if cfg.api_key and cfg.base_url:
+        rk = c.get(cfg.base_url.rstrip("/") + "/models", headers={"Authorization": f"Bearer {cfg.api_key}"})
+        key_check = {200: "valid", 401: "rejected", 403: "rejected"}.get(rk.status_code, f"not verifiable (HTTP {rk.status_code})")
+    for o in out:
+        o["key_check"] = key_check
+    if key_check == "rejected":
+        raise ProviderError(f"{cfg.name}: API key rejected", code="http_401", details={"status": 401})
+    return out

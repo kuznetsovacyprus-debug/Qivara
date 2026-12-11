@@ -1,0 +1,83 @@
+# Qivara Factory — single-VPS deployment. Separate worker pools per queue with CPU/RAM limits.
+x-backend: &backend
+  build: ./backend
+  image: qivara-factory-backend:latest
+  env_file: .env
+  restart: unless-stopped
+  depends_on:
+    postgres: { condition: service_healthy }
+    redis: { condition: service_healthy }
+  logging: { driver: json-file, options: { max-size: "20m", max-file: "5" } }
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-qivara}
+      POSTGRES_DB: ${POSTGRES_DB:-qivara}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes: [pgdata:/var/lib/postgresql/data, ./backups:/backups]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-qivara}"], interval: 10s, retries: 10 }
+    deploy: { resources: { limits: { cpus: "1.5", memory: 2g } } }
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction"]
+    volumes: [redisdata:/data]
+    healthcheck: { test: ["CMD", "redis-cli", "ping"], interval: 10s, retries: 10 }
+    deploy: { resources: { limits: { cpus: "0.5", memory: 384m } } }
+
+  migrate:
+    <<: *backend
+    restart: "no"
+    command: ["alembic", "upgrade", "head"]
+
+  api:
+    <<: *backend
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    deploy: { resources: { limits: { cpus: "1.0", memory: 768m } } }
+
+  worker-parsing:
+    <<: *backend
+    command: ["celery", "-A", "app.workers.celery_app", "worker", "-Q", "parsing", "-c", "2", "-n", "parsing@%h", "--loglevel=INFO"]
+    healthcheck: { disable: true }
+    deploy: { resources: { limits: { cpus: "1.0", memory: 768m } } }
+
+  worker-ai:
+    <<: *backend
+    command: ["celery", "-A", "app.workers.celery_app", "worker", "-Q", "analysis,translation,qa", "-c", "4", "-n", "ai@%h", "--loglevel=INFO"]
+    healthcheck: { disable: true }
+    deploy: { resources: { limits: { cpus: "1.0", memory: 1g } } }
+
+  worker-default:
+    <<: *backend
+    command: ["celery", "-A", "app.workers.celery_app", "worker", "-Q", "default,export,notifications,tts", "-c", "2", "-n", "default@%h", "--loglevel=INFO"]
+    healthcheck: { disable: true }
+    deploy: { resources: { limits: { cpus: "0.5", memory: 512m } } }
+
+  beat:
+    <<: *backend
+    command: ["celery", "-A", "app.workers.celery_app", "beat", "--loglevel=INFO", "--schedule", "/tmp/celerybeat-schedule"]
+    healthcheck: { disable: true }
+    deploy: { resources: { limits: { cpus: "0.25", memory: 256m } } }
+
+  web:
+    build: ./frontend
+    restart: unless-stopped
+    environment: { QF_BACKEND_URL: "http://api:8000" }
+    depends_on: [api]
+    deploy: { resources: { limits: { cpus: "0.5", memory: 512m } } }
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    environment: { STUDIO_DOMAIN: "${STUDIO_DOMAIN:-localhost}", ACME_EMAIL: "${ACME_EMAIL:-}" }
+    volumes: [./deploy/Caddyfile:/etc/caddy/Caddyfile:ro, caddydata:/data, caddyconfig:/config]
+    depends_on: [web, api]
+    deploy: { resources: { limits: { cpus: "0.25", memory: 128m } } }
+
+volumes: { pgdata: {}, redisdata: {}, caddydata: {}, caddyconfig: {} }

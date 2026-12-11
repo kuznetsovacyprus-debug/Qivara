@@ -1,0 +1,68 @@
+from app.models.ai import (  # noqa: E402
+    AIModel,
+    AIProfile,
+    AIPromptVersion,
+    AIProvider,
+    AITaskRoute,
+    BenchmarkResult,
+    BenchmarkRun,
+    Budget,
+    Notification,
+    UsageLedger,
+)
+from app.models.auth import ApiKey, AppSetting, AuditLog, User
+from app.models.base import Base
+from app.models.discovery import DiscoveryCandidate, DiscoveryScore, DramaAdaptation, TranslationObservation
+from app.models.drama import (
+    Drama,
+    DramaImportJob,
+    DramaNovelLink,
+    Episode,
+    ProviderCheckResult,
+    ProviderCheckRun,
+    ProviderReport,
+    UserWatchState,
+    VideoProvider,
+    VideoSource,
+)
+from app.models.intake import ConsumerReceipt, ImportRun, OutboxEvent, StoryIntake
+from app.models.jobs import Job, JobEvent
+from app.models.knowledge import (
+    AnalysisRun,
+    Entity,
+    EntityAlias,
+    EntityLocalization,
+    EntityMention,
+    Fact,
+    KnowledgeState,
+    MemorySnapshot,
+    ReviewItem,
+)
+from app.models.sources import (
+    AdapterHeal,
+    AdapterTest,
+    FetchValidator,
+    Novel,
+    ParserReport,
+    RightsRecord,
+    Source,
+    SourceAdapter,
+    SourceChapter,
+    SourceHealthCheck,
+    SourceRevision,
+)
+from app.models.translation import ChapterTranslation, ParagraphAlignment, TranslationRevision  # noqa: E402
+
+__all__ = [
+    "Drama", "DramaImportJob", "DramaNovelLink", "Episode", "ProviderCheckResult", "ProviderCheckRun",
+    "ProviderReport", "UserWatchState", "VideoProvider", "VideoSource",
+    "AIProfile", "AIPromptVersion", "BenchmarkResult", "BenchmarkRun",
+    "ChapterTranslation", "ParagraphAlignment", "TranslationRevision",
+    "AnalysisRun", "Entity", "EntityAlias", "EntityLocalization", "EntityMention", "Fact", "KnowledgeState",
+    "MemorySnapshot", "ReviewItem",
+    "DiscoveryCandidate", "DiscoveryScore", "DramaAdaptation", "TranslationObservation",
+    "AdapterHeal", "AdapterTest",
+    "AIModel", "ConsumerReceipt", "FetchValidator", "ImportRun", "OutboxEvent", "StoryIntake", "AIProvider", "AITaskRoute", "ApiKey", "AppSetting", "AuditLog", "Base", "Budget", "Job",
+    "JobEvent", "Notification", "Novel", "ParserReport", "RightsRecord", "Source", "SourceAdapter",
+    "SourceChapter", "SourceHealthCheck", "SourceRevision", "UsageLedger", "User",
+]

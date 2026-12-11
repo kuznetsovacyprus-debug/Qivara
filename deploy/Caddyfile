@@ -1,0 +1,24 @@
+{
+	email {$ACME_EMAIL}
+}
+
+{$STUDIO_DOMAIN} {
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy same-origin
+		-Server
+	}
+	@api path /api/* /health/*
+	handle @api {
+		reverse_proxy api:8000
+	}
+	handle {
+		reverse_proxy web:3000
+	}
+	request_body {
+		max_size 60MB
+	}
+}

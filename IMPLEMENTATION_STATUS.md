@@ -1,0 +1,556 @@
+# Implementation status
+
+Last updated: 2026-12-10. Phases follow the owner's brief (13 phases). Specs: `FACTORY_SPEC.md`,
+`INTEGRATION_API.md`, `STORY_INTELLIGENCE.md` (in the project folder).
+
+| Phase | State |
+|---|---|
+| 1. Project foundation | **Done** — accepted (see below) |
+| 2. Novel discovery and source parser | **Done** — accepted, with listed limitations |
+| 3. Story Intelligence | **Core done** — memory, reading-order analysis, reader projection, glossary + identity lock (see below); quality calibration on real chapters pending live AI approval |
+| 4. Translation pipeline RU/EN | **Core done** — gates, identity lock, block-aligned draft + edit, checks and repair, manual editing, invalidation (see below); live quality to be measured in the AI Benchmark Lab |
+| 5–13 | Not started |
+| Qivara Drama, stage 1 (Provider Tester) | **Done with mock + documented adapters** — see `docs/QIVARA_DRAMA.md`; no live provider check yet (no keys) |
+
+Source Intelligence Engine (owner's `SOURCE_PARSER_SPEC.md` v1.0, milestones A→E, built as an extension of Phase 2):
+
+| Milestone | State |
+|---|---|
+| A. Registry, policy/rights gates, schema, authorized file import, fixtures, queue and logs | **Done** — accepted (see below) |
+| B. Declarative static adapter, TOC/chapter pagination, next-chapter walking, validation, idempotency, admin import | **Done** — accepted (see below) |
+| C. AI adapter builder, regression tests, drift detection, self-healing, rollback | **Done** — accepted (see below) |
+| D. Discovery, drama intelligence, translation observations, scoring, CSV | **Done** — accepted (see below) |
+| E. Integration events, Telegram reports, security and end-to-end tests | **Done** — accepted (see below) |
+
+Verification run for phases 1–2 (2026-12-10):
+- `alembic upgrade head` / `downgrade base` / `upgrade head` round-trip and `alembic check` (models = migrations): pass.
+- `pytest`: **66 passed** (auth/RBAC/MFA/API keys, job engine, AI router/budgets/adapters, notifications,
+  rights, fetcher/SSRF, adapters, ingestion, revisions, anomalies, file import, monitoring, API flows).
+- `ruff`: clean. Frontend `tsc --noEmit` and `next build`: pass.
+- Docker smoke test (sandbox): images built, `docker compose up` (postgres+pgvector, redis, migrate, api,
+  2 worker pools, beat): health ready, fixture novel imported by real Celery workers (11 chapters fetched,
+  1 VIP chapter correctly left locked), diagnostic job retried once with backoff and succeeded.
+  This found and fixed a real bug (missing `celery[redis]` extra).
+- Admin UI exercised in headless Chrome against the live API (login, dashboard, library, novel, chapter, source).
+- Backup → `pg_restore --list` → restore into a scratch DB → row counts check: pass.
+- Not verified here: the web/caddy containers (Docker Hub rate limit in the sandbox; the same Next.js build
+  passes outside Docker), real HTTPS issuance, any real AI provider or Telegram delivery (no credentials).
+
+## Phase 1 — Project foundation
+
+Works:
+- FastAPI app with OpenAPI (`/api/docs`), structured JSON logs with correlation ids and secret redaction,
+  security headers, global API rate limit, consistent error mapping, `/health/live` and `/health/ready`.
+- PostgreSQL 16 + pgvector (extension created in migration 0001), SQLAlchemy 2, Alembic migrations 0001–0002.
+- Auth: argon2 passwords, httpOnly session cookie + CSRF double-submit, login rate limit and lockout,
+  session revocation (token version), TOTP MFA (optionally mandatory for admins), password change.
+- RBAC admin/editor/operator/viewer; API keys (shown once, SHA-256 stored, role + scopes, expiry, revocation).
+- Audit log for every mutating action; secure configuration (env only, `.env.example` without secrets,
+  provider keys either env-var references or Fernet-encrypted in DB, always masked in the API/UI).
+- Job engine: idempotency keys, leases + heartbeats, exponential backoff with jitter, dead-letter with alert,
+  pause/resume/cancel/restart (honoured by running handlers), stale-lease recovery, checkpoints, per-queue
+  worker pools, job event log; budget exhaustion pauses jobs instead of failing them.
+- AI provider abstraction: OpenAI-compatible (OpenAI/DeepSeek/Qwen-compatible), Anthropic (official SDK),
+  Gemini, and a clearly labelled mock provider. Models, prices (per 1M tokens, any currency), context/output
+  limits, default params, per-task routes with ordered fallbacks, prompt version — all configurable in the UI.
+  Budgets (global / novel / locale / task type × day / month / total) with reservation before each call,
+  threshold alerts, usage ledger with estimated vs actual cost, cost reports and CSV export.
+  Paid calls are refused unless `QF_AI_LIVE_CALLS_ENABLED=true`.
+- Telegram: deduplicated alerts (jobs, parser, sources, API credentials, budgets, rights) and a daily
+  production report at a configurable hour/time zone; test-notification button.
+- Admin dashboard (Next.js, Russian default with English toggle): dashboard, library, novel detail, chapter
+  viewer with revisions/diffs, sources with analyzer/adapter editor/test/activate/health, parser reports,
+  jobs with controls and event log, AI providers/models/routes/test, costs & budgets, settings (MFA, runtime
+  settings, notifications, users, API keys, audit log).
+- Deployment: Docker Compose with resource limits and log rotation, Caddy with automatic HTTPS and HSTS,
+  Ubuntu 24.04 provisioning script (Docker, UFW, fail2ban, unattended upgrades, key-only SSH, swap),
+  backup with verification/retention/optional S3 copy, restore script with safe scratch-DB mode, CI workflow.
+
+Known limitations:
+- Operating modes (manual / semi-automatic / automatic) are stored as a setting; they take effect once the
+  translation pipeline exists (Phase 4/9).
+- Provider performance comparison is available as cost/latency/failure aggregates per provider/model; richer
+  quality comparison needs QA data (Phase 5).
+- No Prometheus metrics endpoint yet; monitoring is health checks + Telegram + logs.
+- Cookie session lifetime is a fixed window (default 8 h), no refresh tokens.
+
+## Phase 2 — Novel discovery and source parser
+
+Works:
+- Source registry (domain allowlist, extra domains, collection permission with evidence, robots.txt flag,
+  raw-snapshot flag, rate limit, monitoring interval + jitter, status active/paused/broken/disabled).
+- Versioned declarative adapters (CSS/XPath, regex, pagination, volumes, VIP markers, multi-page chapters,
+  ad/boilerplate removal, encoding override, blocking markers) validated server-side; new websites are added
+  from the UI without code changes.
+- Automatic structure analysis (title, chapter-list, pagination, content block, metadata candidates) that
+  produces a draft config; AI-assisted config via the `parser_config` route (HTML reduced to a script-free
+  skeleton framed as untrusted; JSON output validated; `fixture_root` stripped). Test run with raw vs cleaned
+  previews is required before activation.
+- Extraction of Chinese title, author, description, genres, tags, cover URL, publication status, external id,
+  chapter list (paginated), volume titles, chapter content (multi-page joined), GBK/GB18030/Big5/UTF-8.
+- Detection: duplicate links, duplicate content, numbering gaps/duplicates/out-of-order, chapters removed at
+  source, locked/VIP or login-walled chapters (never bypassed), empty/too-short/continuation-missing chapters,
+  length outliers vs median, modified chapters (new immutable revision with paragraph diff), metadata changes
+  (metadata history).
+- Original text storage: immutable `source_revisions` (paragraphs, checksum, source URLs, adapter version,
+  optional gzipped raw HTML served only as text/plain).
+- Monitoring: scheduler queues `novel.sync` for ongoing novels with jitter and exponential backoff on failure;
+  one job per due slot (idempotent); "re-check all chapters" detects silent edits; new chapters alert.
+- Source health: per-fetch health rows, consecutive-failure alerts, scheduled/manual structure health check
+  comparing against the stored structure signature; structure changes mark adapter+source broken, create a
+  critical parser report and stop collection.
+- Rights: versioned licence records (status, holder, evidence, locales, territories, formats, commercial,
+  translation permission, validity dates), approval requires evidence, `check`/`assert_publication_allowed`
+  gate, automatic expiry with alerts (and 30-day warning). UI form and history on the novel page.
+- Fallback channel: TXT (第N章 headings, UTF-8/GB18030) and EPUB import with revisioning on re-import.
+- Bundled test data: an original 13-chapter synthetic Chinese novel (with planted ground truth for later
+  Story Intelligence tests) rendered as a static site (v1, v2 with an edited chapter + new chapter, broken
+  layout, GBK variant) served by an offline fixture transport.
+
+Known limitations:
+- No real source website is configured: none were provided, and selectors are not invented. Send the
+  authorised URLs and I will build and test adapters for them.
+- Playwright rendering for JavaScript-only sites is not implemented (declared in the stack; add when a
+  permitted source needs it).
+- "Discovery" of candidate novels from catalogs/rankings is not built; novels are added by URL (as requested
+  for Phase 2). Demand estimation belongs to later phases.
+- DNS is validated but not pinned for the connection (small DNS-rebinding window); robots.txt is cached per
+  fetcher instance, not globally.
+- Cover images are recorded by URL only; downloading to S3/R2 storage comes with the media phase.
+- Publication blocking is implemented as the rights gate; it will be enforced by the export/publishing code in
+  Phases 4/10 (there is nothing that publishes yet).
+
+## Source Intelligence — milestone A (2026-12-10)
+
+Delivered (all verified by tests; data is the synthetic fixture novel, no real site was contacted):
+- **Migration 0003** (up/down/up and `alembic check` clean). Sources gain policy fields (`is_candidate`,
+  `roles`, `allowed_paths`, `metadata_allowed`, `work_rights_required`, terms URL/review date, contact,
+  concurrency, `health_status`, cooldown `blocked_until`, `blocked_reason`). Rights gain
+  `text_ingestion_allowed` and `media_allowed`. Chapters gain `order_key` and `validation_state`; revisions gain
+  `raw_sha256`, semantic `blocks`, changed/removed block IDs and `evidence`. New tables `import_runs`,
+  `outbox_events`, `consumer_receipts`, `story_intake`.
+- **Candidate registry**: `python -m app.cli seed-candidates` adds jjwxc.net, qidian.com, fanqienovel.com,
+  qimao.com, hongxiu.com, zongheng.com, 17k.com, gongzicp.com, vsedoramy.ru (path `/chinese-drama/` only) and
+  novelupdates.com, all `disabled`, `is_candidate=true`, every permission off. ReadTheDrama and MyDramaNovel
+  are not seeded because the spec gives no domain for them. A candidate is refused by every gate until an
+  admin records a terms review; review alone grants nothing.
+- **Gates before every request**: metadata/TOC gate (metadata or collection permission) and text gate
+  (collection permission + approved work rights with `text_ingestion_allowed` when the source requires work
+  rights). Both refuse candidates, non-active sources, blocked sources, cooldowns and paths outside
+  `allowed_paths` (also enforced inside the fetcher on every redirect). Unknown rights block text ingestion
+  and always block RU/EN translation readiness.
+- **Access restrictions**: HTTP 401/403/451 or a CAPTCHA page pause the whole source
+  (`health_status=blocked_access`), cancel its queued fetches and import runs, write a parser report, send
+  one critical alert and emit `source.blocked`. Nothing is retried or worked around; an admin must clear the
+  block explicitly. Per-chapter paywall markers still only lock that chapter. HTTP 429 sets a cooldown from
+  `Retry-After`; fetches during the cooldown are refused locally and retried later.
+- **Import runs** (`/api/v1/imports`, admin page *Import queue*): modes metadata only / test 10 chapters /
+  all authorized chapters / monitoring, dry run (metadata + TOC only, then estimate), priority, chapter limit,
+  idempotency key (body or `Idempotency-Key` header), pause/resume/cancel (separate routes), one active run
+  per novel. The estimate shows chapters listed/to fetch, characters and the downstream AI cost at the
+  configured route prices (no AI call is made).
+- **Stable block IDs**: one block per paragraph, `uuid5(chapter_id, "revision:index")` when introduced;
+  unchanged and in-place edited paragraphs keep their ID, inserts get new IDs, deletions are recorded.
+- **Transactional outbox**: `chapter.ingested` / `chapter.revised` written in the same transaction as the
+  revision, with IDs, checksums, block IDs, validation, provenance and rights state, never text (enforced).
+  Delivery by Celery beat every 10 s, consumer receipts make redelivery harmless, retries with backoff,
+  dead-letter after 6 attempts with a critical alert, admin redrive.
+- **Story Intelligence handoff**: consumer writes `story_intake` rows: `ready` (validated, authorized),
+  `needs_review` (anomalies), `blocked_rights`, `superseded` (a newer revision exists, with the affected block
+  IDs). `translation_ready` per RU/EN follows the current rights version and is re-evaluated when rights
+  change. Phase 3 will consume `ready` rows.
+- **Authorized file import**: TXT, EPUB and now JSON; `evidence_ref` is required and stored as provenance;
+  re-imports are idempotent and create revisions/events only for changed chapters.
+
+Tests (2026-12-10): `pytest` **82 passed** (66 earlier + 16 new in `tests/test_source_intelligence.py`), ruff
+clean, frontend `tsc` and `next build` pass. The new tests cover:
+- test_10 import of chapters 1–10 run twice: 10 revisions, 10 events, 10 handoff rows after both runs,
+  second run all `unchanged`; chapter 11 untouched, VIP chapter 12 never fetched;
+- revision of chapter 3: block IDs kept, exactly the edited block reported, old handoff superseded;
+- 403 and CAPTCHA fixtures: source paused, chapters 5–10 never requested, 6 queued jobs cancelled, one alert,
+  `source.blocked` event, new runs refused; 429 cooldown from `Retry-After`;
+- rights gate: unknown/insufficient rights block text runs while metadata-only runs work; revocation moves
+  handoff rows to `blocked_rights`; RU-only licence makes only RU ready;
+- dry run estimate, pause/resume/cancel, priority propagation, idempotency keys, JSON import with evidence,
+  outbox redelivery and dead-letter, payloads free of chapter text, path allowlist, candidate review via API.
+
+Live check with real Celery worker + beat and the API (local processes, dev database): import blocked with
+`blocked_rights` while the fixture source still required work rights; after marking the synthetic fixture as
+not needing third-party rights, two test_10 runs completed (10/10 succeeded each), 10 revisions, 10
+`chapter.ingested` events delivered, 10 handoff rows `ready`, RU/EN not ready (no licence recorded).
+
+Limitations of milestone A:
+- No real Chinese source has been tested: the candidates are disabled and no permission evidence exists yet.
+- Concurrency per host is still enforced by the rate limiter, not by a distributed lock (milestone B).
+- Chapters imported before migration 0003 have no block IDs or handoff rows; they get them on their next
+  changed revision.
+- Bulk CSV import of URLs, adapter rollback and the remaining admin sections come in milestones B–E.
+
+## Source Intelligence — milestone B (2026-12-10)
+
+Owner decisions taken into account (Tatyana, 2026-12-10): rights are treated as granted by default
+(setting `rights_granted_by_default`, on); an explicit rights record for a work (pending/revoked/expired or a
+missing locale) still blocks. The parser must page through chapters. Priority novels: 逐玉, 折腰 (Jinjiang),
+重生之女将星, 花开锦绣, 我师兄实在太稳健了 (Qidian), source pages verified by web search.
+
+Delivered:
+- **Paging through chapters**, three ways, each with loop detection and page limits:
+  paginated table of contents; chapters split over several pages; and the new `next_link` mode for sites
+  without a usable TOC: start at the first-chapter link and follow "下一章" links. Monitoring continues from
+  the last known chapter, passes locked (VIP) pages using only their navigation link, and finds new chapters.
+  Discovery is limited per sync (`next_link_discovery_limit`; a test_10 run discovers only 10).
+- **Structured metadata**: schema.org JSON-LD fills what the selectors miss (title, author, description,
+  genres, keywords, cover, alternate names); a declared chapter total is compared with the TOC.
+- **Conditional requests** (ETag / Last-Modified, per URL and adapter version, migration 0004): an unchanged
+  TOC or chapter is not downloaded again (`not_modified`).
+- **Reliability**: circuit breaker per source (5 consecutive timeouts/network/5xx errors pause requests for
+  15 min, doubling on each re-opening, half-open trial, alert); distributed per-host concurrency lock in Redis
+  (default 1 request at a time per source); failures classified (timeout, network, server_error, rate_limited,
+  permission, schema_drift, not_found, policy); http links of the source are requested over https.
+- **Completeness checks** (flag, never repair): error/“page not found” pages, unexpected language, repeated
+  text, pagination limit reached, pagination loops, TOC count mismatch, plus the Phase 2 checks.
+- **Adapter regression fixtures**: an adapter can carry `fixture_tests` (expected title, paragraph count,
+  pages, first/last paragraph, forbidden text); they run on every adapter test. The fixture adapter has three
+  (one single-page and two two-page chapters).
+- **Jinjiang preset** (`jjwxc.net`): built from the public pages of 逐玉 and checked live from the dev
+  environment on 2026-12-10: 179 chapters listed, 157 VIP chapters recognised as locked, 2 free chapters
+  extracted completely (3,664 and 3,274 characters, exactly the counts Jinjiang shows), author's notes and
+  page furniture excluded. Free chapters only; VIP chapters are never bypassed.
+- **Qidian**: no preset. Its robots.txt disallows AI crawlers (ClaudeBot, GPTBot, ChatGPT-User) and
+  www.qidian.com answers automated requests with an anti-bot script. I did not fetch Qidian pages; the three
+  Qidian priority novels need a licensed feed (e.g. from the publisher) or files.
+- **Admin**: *Approve source* (one owner attestation: review recorded, metadata and text allowed, evidence =
+  account + date, preset adapter added as a draft to test), bulk CSV import with a result per row, manual
+  approve/reject of a chapter's text for the current revision, health/cooldown shown on sources.
+
+Tests (2026-12-10): `pytest` **96 passed** (82 earlier + 14 new in `tests/test_source_intelligence_b.py`),
+ruff clean, migration 0004 up/down/up and `alembic check` clean, frontend `tsc` and `next build` pass.
+
+Limitations of milestone B:
+- The live Jinjiang check ran from the development environment, not from the server; the server still runs
+  the previous version until it is updated (needs the owner's go-ahead).
+- Playwright rendering for JavaScript-only pages is still not implemented (no target site needs it so far).
+- next_link discovery reads each new chapter page once to find the following link, and the chapter fetch
+  reads it again (conditional requests do not help on the first read).
+- Qidian, Fanqie and the other candidates have no adapters yet.
+
+## Source Intelligence — milestone C (2026-12-10)
+
+Delivered:
+- **Migration 0005**: `adapter_tests` (every test run: manual, periodic health, healing candidate,
+  post-activation, with metrics, regression checks and classification), `adapter_heals` (one self-healing
+  attempt: reason, sanitized samples, candidates, outcome), and on `source_adapters` the rollback chain
+  (`previous_adapter_id`, `activated_at`).
+- **Drift detection**: fixture tests plus extraction metrics (chapter count, paragraphs and characters per
+  chapter) compared with the last good structure signature. Failures are classified first: access
+  restriction (401/403/451, CAPTCHA, robots, blocked marker) pauses the source as before and is **never**
+  treated as drift; timeouts/network/5xx/429 are transient; only the rest is selector drift. A periodic drift
+  check runs per active source (`adapter_health_check_hours`, default 24).
+- **Self-healing** on drift (from a sync or a health check): the adapter and source are paused, an
+  `adapter.failed` event is emitted, and an `adapter.heal` job captures sanitized DOM skeletons (no scripts,
+  truncated, kept `diagnostic_sample_retention_days` = 30 days) and tries, in order:
+  1. deterministic repair: keep every rule that still matches, replace only dead selectors (shortened forms of
+     the old selector, then the analyzer's candidates);
+  2. heuristic rebuild;
+  3. AI revision through the router (sees the old rules, the failure and the skeleton framed as untrusted
+     data; it may change selectors only, policy fields, fixture tests and `fixture_root` are kept from the old
+     version). With live AI calls off this step is recorded as skipped.
+  Each candidate is tested by the same engine and regression-compared (chapter count, locked count, paragraphs
+  and characters per chapter, all fixture tests).
+- **Activation**: a passing candidate becomes a new version in `validated` state and waits for review, with an
+  alert. It is activated automatically only if the owner turns on `adapter_auto_activate` (off by default)
+  **and** the adapter has fixture tests that all pass. After an automatic activation a health check runs
+  (`adapter_post_activation_check_minutes`, default 5): pass confirms it, fail rolls it back with a critical
+  alert. **Rollback** is also available by hand (`POST /api/sources/{id}/adapters/rollback`, admin).
+- **Monitoring**: distributed Redis lock on the monitor and drift ticks (no overlapping runs); completed novels
+  are re-checked weekly (`completed_novel_check_days`, 0 = off).
+- **Admin**: source page shows healing attempts (status, candidates, which selectors were repaired, every
+  regression check), buttons *Repair parser* and *Roll back*; activating a reviewed candidate confirms the
+  attempt. API: `POST /api/sources/{id}/heal`, `GET /api/sources/{id}/heals/{hid}` (with samples),
+  `GET /api/sources/{id}/adapter-tests`.
+
+Tests (2026-12-10): `pytest` **109 passed** (96 earlier + 13 new in `tests/test_source_intelligence_c.py`:
+classification, selector repair, drift → review, auto-activation confirmed, failed post-activation check →
+rollback, no auto-activation without fixture tests, access denial is not drift, AI candidate with policy
+fields protected and page scripts kept out of the prompt, AI step switched off, manual rollback, monitor lock,
+weekly completed-novel checks, drift tick and sample expiry). Ruff clean, `alembic check` clean, frontend
+`tsc` and `next build` pass. Live run with a real Celery worker and beat on the fixture site: the site's
+markup was changed, the sync failed and paused the adapter, the heal job repaired two selectors
+(`chapter_list.item`, `chapter.content`), auto-activated v2 (setting switched on for the check), and the
+post-activation check confirmed it.
+
+Limitations of milestone C:
+- The AI step was tested with the labelled mock provider only; real AI calls stay off until the owner approves
+  live calls and budgets.
+- Auto-activation is off by default; turn it on in Settings only once real adapters have fixture tests.
+- The Jinjiang preset has no fixture tests yet (they need two or three free chapters recorded as expected
+  output), so its repairs will always wait for review.
+
+## Source Intelligence — milestone D (2026-12-10)
+
+Delivered:
+- **Migration 0006**: `discovery_candidates`, `drama_adaptations`, `translation_observations`,
+  `discovery_scores` (score history with weights and breakdown).
+- **Discovery Engine** (metadata only): an approved source's adapter can declare `discovery.lists` (rankings,
+  new releases, completed, genre pages) with per-item selectors for title, link, author, status, chapter
+  count, genres, popularity metrics and the platform's work id, plus listing pagination. Collection goes
+  through the metadata gate and the SafeFetcher (allowlist, robots.txt, rate limits, no bypass) and never
+  requests a chapter page. Scheduled per source (`discovery_interval_hours`, default 24, with a lock).
+- **Dedup and evidence**: same work = platform work id, else normalized Chinese title + author; bracketed
+  title parts become aliases; an earlier record without an author is upgraded. Different authors stay separate
+  works (homonyms). Conflicting stable facts are kept in `conflicts`, every observation is kept with URL and
+  date. Missing values stay unknown (NULL), never 0.
+- **Drama Intelligence**: dramas with RU/EN/ZH titles, premiere date and status, official/publisher URLs,
+  source novel title and author, relationship (confirmed adaptation / loose inspiration / original
+  screenplay) and evidence. Match status: *unverified* (title only, or an unclaimed list entry), *probable*
+  (novel title AND author agree and an adaptation is claimed), *confirmed* (official credits that name both),
+  *disputed* (contradicting evidence, or the same title with another author). Never matched on title alone.
+  Premiere reminders 90/30/7 days before a confirmed adaptation (`drama_alert_days`), re-armed when the date
+  moves; change history kept; spoiler-free `drama.updated` events (titles, dates, status only).
+- **Translation observations** (RU/EN): URL, site, chapters seen, last update, completeness, confidence, or
+  "searched, none found". Metadata only; competitors' text is never fetched.
+- **Score 0–100** with configurable weights (`discovery_score_weights`: demand 30, adaptation 25,
+  translation gap 20, catalog fit 15, feasibility 10; catalog genres in `catalog_genres`). Only available
+  evidence is normalized; the *coverage* figure shows how much of the weight is backed by data, and each
+  component lists its evidence (why ranked) with source URLs and dates. Rights are a separate gate shown next
+  to the score, never part of it.
+- **Review**: approve / hold / reject with a note. Approval only adds the work to the library (metadata, no
+  monitoring); it never starts an import, buys rights or starts paid translation.
+- **CSV**: export of the ranked list (unknown values left empty) and import with a result per row.
+- **Your 16 novels** from `Qivara_drama_novels.md` are packaged as `backend/data/priority_novels_2026-12-10.csv`
+  and loaded with `python -m app.cli seed-priority-novels`: 16 candidates and 16 drama records; the 7 marked
+  "previously confirmed" are *probable*, the other 9 *unverified* (none is *confirmed* until official credits
+  are recorded). Verified source pages are attached for 逐玉, 折腰 (Jinjiang) and the three Qidian works.
+- **Admin**: *Discovery* page (ranked list, filters, why-ranked panel, conflicts, dramas, translation
+  observations, approve/hold/reject, CSV export/import, rescore) and *Dramas* page (list, upcoming 120 days,
+  add/update with evidence). API: `/api/v1/discovery` (+ `/{id}`, `/approve|hold|reject`, `/translations`,
+  `/export.csv`, `/import`, `/rescore`), `/api/v1/dramas`, `/api/v1/sources/{id}/discover`.
+
+Tests (2026-12-10): `pytest` **120 passed** (109 earlier + 11 new in `tests/test_source_intelligence_d.py`:
+title/alias/number parsing, listing collection with pagination and dedup that reads listing pages only, the
+metadata gate, scheduler slots, scoring with unknowns/coverage/weights/history and rights kept apart,
+translation gap, drama match rules incl. homonyms and disputes, premiere reminders, review without imports,
+CSV export with empty unknowns, your list seeded idempotently). Ruff clean, `alembic check` clean, frontend
+`tsc` and `next build` pass. The fixture site gained a synthetic two-page ranking (`/rank/monthly.html`).
+
+Limitations of milestone D:
+- No real ranking or drama source is configured: Qidian forbids AI crawlers, and drama sites (VseDoramy,
+  ReadTheDrama, MyDramaNovel) need a terms review before any collection. Drama and translation records are
+  entered by hand or CSV until then.
+- Demand uses only the popularity metrics a source shows; with one source the percentile is within that
+  source's own list.
+- Production cost estimates stay empty until the AI routes and prices are approved.
+
+## Source Intelligence — milestone E (2026-12-10)
+
+Delivered:
+- **All eight spec events** now flow through the transactional outbox: `novel.discovered`, `novel.imported`
+  (new: once, when a novel's import reaches *ready*, with provenance and RU/EN rights state),
+  `chapter.ingested`, `chapter.revised`, `source.blocked`, `adapter.failed`, `drama.updated`,
+  `rights.expiring` (new: 30-day warning and expiry). Envelope: event_id, schema_version, occurred_at; no text
+  anywhere in a payload (checked recursively in tests).
+- **Spoiler boundaries**: when a fetched chapter moves in the reading order, a `chapter.revised` event with
+  `reordered` and `spoiler_review_required` is emitted; the Story Intelligence intake row moves to the new
+  position and is flagged for review (migration 0007, `story_intake.spoiler_review_required`).
+- **Immediate alerts**: budget breach now sends one critical alert per budget and period (it is written even
+  though the refused call is rolled back); blocked sources, critical failures and rights expiry already did.
+  Secrets (bot tokens, API keys, bearer tokens) are scrubbed and HTML is escaped before Telegram.
+- **Daily summary** (Telegram): chapters imported / changed / skipped unchanged / locked, novels finished,
+  failed jobs by type, backlog, new discovery candidates with top scores and the review queue, adaptation
+  alerts, parser self-healing outcomes, blocked sources, AI spend, and links to the admin pages. No text.
+- **Security and end-to-end**: acceptance items of spec §12 map to tests: 10 chapters twice without
+  duplicates and RU/EN handoff (A), missing/paginated/changed chapters and revision invalidation (A, B),
+  access denial stops work (A, C), SSRF incl. redirect to an allowed host resolving to a private address
+  (Phase 2, E), prompt injection kept out of AI prompts (C), rate limits and Retry-After (A, B), rights expiry
+  (Phase 2, E), rollback (C), job recovery (Phase 1), spoiler boundary changes (E).
+
+Tests (2026-12-10): `pytest` **127 passed** (120 earlier + 7 new in `tests/test_source_intelligence_e.py`).
+Ruff clean, `alembic check` clean. Server updated to milestone E (migration 0007) on 2026-12-10 with owner
+approval; Telegram chat id set and a real test message delivered.
+
+Limitations of milestone E:
+- Website and Growth Studio consumers are not built yet (they are separate systems); the events are ready
+  for them in the outbox with retries and dead-lettering.
+
+## Phase 3 — Story Intelligence (2026-12-10)
+
+Per `STORY_INTELLIGENCE.md` and FACTORY_SPEC §5/§11. Migration 0008 (9 tables).
+
+Delivered:
+- **Story memory model**: entities with stable UUIDs per novel (characters, places, factions, items,
+  techniques, …), aliases (incl. `secret_identity`), RU/EN localizations with versions, mentions with
+  code-point spans, facts with `fact_id` + revision, reveal position (chapter, block) separate from event time
+  and narrative mode (present / flashback / rumor), evidence pointers (chapter, block, source revision),
+  confidence and review status; knowledge revision and glossary version per novel; memory snapshots and
+  analysis runs record exactly what each task saw.
+- **Analysis in reading order** (`story.analyze_chapter` job, queue `analysis`, scheduler tick): consumes
+  the Source Intelligence intake queue one chapter at a time; waits if an earlier chapter is under review or
+  blocked by rights. The prompt carries only knowledge revealed before the chapter and the chapter blocks as
+  untrusted data. Model output is validated: block ids, exact surfaces, refs and a predicate whitelist;
+  anything invalid is stored as rejected and raised for review, never invented. Low confidence → candidate
+  entity + review; same name as a known entity → `possible_homonym` review (never auto-merged); two different
+  states in one chapter → contradiction review. Facts are auto-approved only when the owner switches on
+  `knowledge_auto_approve` (off by default), never for hidden facts.
+- **Reader projection** `knowledge_at(novel, chapter, block, locale, published_through)`: approved facts only,
+  revealed at or before the position, with evidence not after it; latest present-mode state (flashbacks never
+  override the present); secret identities stay hidden until their reveal, including in counts; the cutoff
+  never passes the last published chapter.
+- **Source corrections**: a new source revision marks mentions stale, marks facts whose evidence sits in
+  changed/removed blocks stale and emits `knowledge.withdrawn` for approved ones; re-analysis re-extracts.
+- **Glossary and Character Identity Lock**: editor proposes and locks RU/EN names (variants, RU declension);
+  a model cannot change a locked name; a relock creates a new version and bumps the glossary version.
+  Identity lock per chapter and locale lists each mention with its entity and locked name, and blocks
+  translation while mentions are unresolved/ambiguous or names are not locked. Namesakes keep separate ids.
+- **Events**: `knowledge.upsert` and `knowledge.withdrawn` in the outbox, ids and positions only, no text.
+- **API** `/api/v1/novels/{id}/knowledge` (overview, entities, facts, review, `at` reader view, analyze),
+  fact/alias/entity decisions, entity merge, name propose/lock, mention resolve, review close,
+  `/api/v1/chapters/{id}/identity-lock`. All decisions are audited.
+- **Admin**: novel page → «Память сюжета»: entities with RU/EN names and locking, facts with evidence links
+  and approve/reject, review queue, and "what the reader knows" at any chapter.
+
+Tests (2026-12-10): `pytest` **139 passed** (12 new in `tests/test_story_intelligence.py`, on the synthetic
+fixture novel with planted ground truth: reading order and homonyms, no later knowledge in prompts, snapshots
+at every position, secret never leaks before its reveal, unapproved knowledge not public, events carry ids
+only, source correction stale + withdrawn, identity lock and glossary versions, invalid model output
+rejected, waiting for an earlier chapter under review, published cutoff, API). Ruff clean, `alembic check`
+clean, frontend `tsc` and `next build` pass.
+
+Limitations of Phase 3:
+- Analysis is exercised with the labelled mock provider only. Extraction quality on real chapters (and the
+  prompt) must be calibrated once the owner approves live AI calls and a budget.
+- No embedding / semantic search yet (pgvector is installed; used later for long-range recall).
+- Not yet deployed: the server runs milestone E (0007); 0008 needs the next approved update.
+
+## Phase 4 — Translation pipeline RU/EN (2026-12-10)
+
+Per FACTORY_SPEC §5 (Character Identity Lock), §6, §7 and §11.1. Migration 0009 (`chapter_translations`,
+`translation_revisions`, `paragraph_alignments`).
+
+Delivered:
+- **Independent pipelines per locale**: status per chapter and language (source_pending → parsed → analyzed →
+  translating → editing → qa; paused / review_required / failed). RU and EN never wait for each other.
+- **Gates before any paid call**: source text present, rights for the locale, Story Intelligence analysis of
+  the current source revision, and a ready Identity Lock. Missing names are proposed by the model (route
+  `translation_ru|en`, prompt `tr-1-names`) and locked automatically only for unambiguous entities
+  (`glossary_auto_lock`, confidence ≥ `glossary_auto_lock_confidence`, no open homonym/conflict review);
+  otherwise the chapter waits for an editor. Ambiguous mentions always wait for a person.
+- **Spoiler-safe context**: approved knowledge revealed before the chapter (entities, states, facts about the
+  people in the chapter) + locked names per block. A memory snapshot is stored with each revision.
+- **Block-aligned output**: every source `block_id` exactly once, ids never changed (invented ids dropped,
+  missing ones repaired). Checks per block: missing/empty, Chinese remnants, cut blocks (length ratio), locked
+  names (RU inflection accepted via declension forms or stems). Failing blocks are repaired individually up to
+  `translation_repair_rounds`, then the chapter goes to review; nothing invalid moves on.
+- **Literary editing pass** (routes `edit_ru|en`) with original + draft + locked glossary; same checks; if the
+  edit fails, the checked draft stays current and the chapter goes to review.
+- **No double payment**: results are stored as revisions before the job ends; a restart reuses a valid revision
+  with the same key (source revision, locale, stage, prompt version, glossary version).
+- **Source corrections** make translations of older revisions stale and send the chapter back to analysis.
+- **Operating modes**: manual (nothing automatic), semi-automatic / automatic (scheduler queues the next
+  chapters per novel and locale, `translation_chapters_per_tick`). Budgets stop work (`paused: budget`).
+- **API** `/api/v1/novels/{id}/translations`, `/novels/{id}/translate` (range), `/chapters/{id}/translate`,
+  `/chapters/{id}/translations/{locale}` (source blocks, current blocks, revisions), manual edit.
+- **Admin**: novel → «Переводы» (status per chapter and language, start/restart) and the parallel editor
+  (CN | RU | EN side by side, edit per block, findings highlighted, revision history with model and cost).
+
+Tests (2026-12-10): `pytest` **150 passed** (11 new in `tests/test_translation.py`: RU/EN independently to QA
+with locked names, no later knowledge in prompts, block-level repair, persistent failure → review, restart
+without paying twice, source change → stale, rights per locale, names waiting for an editor, manual edit
+checks, operating modes, API). Mock translator only (`tests/translation_mock.py`).
+
+Limitations of Phase 4:
+- Translation quality is not measured yet: needs live models (AI Benchmark Lab) and Phase 5 QA.
+- No chapter/arc summaries in the context yet (Story Intelligence products, later phase).
+- Global name change with preview/rollback across translated chapters: relock creates a new glossary version
+  and new translations use it; rewriting already translated chapters is not built yet.
+
+## AI Model Router and AI Benchmark Lab (2026-12-10, owner request)
+
+Extends the Phase 1 router (task routes with primary + fallbacks, budgets, ledger). Migration 0010.
+
+Delivered:
+- **Catalog as data** (`backend/data/ai_catalog_2026-12-10.json`, `python -m app.cli seed-ai-catalog`):
+  DeepSeek, Qwen (Alibaba Model Studio intl), OpenAI, Anthropic, Gemini with 13 models, prices from the
+  providers' pricing pages on 2026-12-10 (source link and date per model), editable in the admin.
+  Price rules: DeepSeek peak hours (×2, 01–04 and 06–10 UTC Mon–Fri), input-size tiers (Qwen Plus,
+  Claude Haiku, Gemini Pro). Keys are read from server environment variables only; never stored, shown
+  or logged by these features.
+- **Free availability check** (`python -m app.cli ai-check`, admin button): each provider's model list
+  endpoint, no generation, nothing billed; marks every catalog model available / not available.
+- **Profiles Economy / Balanced / Premium**: full route sets (primary + 2 fallbacks for every task type,
+  separate RU and EN translation/edit routes), applied in one step and audited. DeepSeek is the primary
+  provider in all three; Premium uses Claude Sonnet 5.5 as literary editor and QA.
+- **Ledger**: cached input tokens, fallback position, purpose (production / benchmark), prompt version;
+  costs per call, per chapter and per novel (`/api/ai/costs/novels`, `/costs/novels/{id}/chapters`),
+  model usage history (`/api/ai/model-history`), CSV export with the new columns.
+- **Prompt versioning**: every distinct system prompt per task and version is recorded on use with its
+  hash and full text (`/api/ai/prompt-versions`).
+- **Fallback**: automatic on provider errors (unchanged); budgets stop work for every model (unchanged).
+- **AI Benchmark Lab** (`/ai/benchmarks`): runs over chapters (max 5) or pasted authorized text, 1–8
+  models, RU and/or EN, draft only or full processing (draft + edit), optional judge model. A run gets a
+  cost estimate (peak prices, upper bound) and waits for admin approval before any call. Results: the
+  9 criteria — 1–6 judge scores (anonymised outputs) + manual scores, automatic name consistency, missing
+  blocks and Chinese remnants; 7 cost per 1000 Chinese characters; 8 cost per chapter; 9 seconds per
+  chapter. Side-by-side view of the outputs against the original.
+- Story analysis (paid task) is now **off by default** (`story_analysis_enabled`), so applying a profile
+  never starts paid work by itself.
+
+- **Atlas Cloud as primary provider** (owner decision 2026-12-10, migration 0011): OpenAI-compatible gateway
+  `https://api.atlascloud.ai/v1`, key in env `ATLASCLOUD_API_KEY`. The availability check reads Atlas's public
+  model list (no key, no cost), resolves exact model ids by display name, copies Atlas's live prices
+  (input / output / cache) and verifies the key against the authenticated model list. Profiles now run on
+  Atlas: Balanced = the owner's initial config (Qwen 3.5 Flash: analysis, extraction, memory, glossary,
+  SEO; Qwen 3.7 Plus: RU/EN translation and editing; DeepSeek V4.1 Flash: independent QA; Qwen 3.6 Plus:
+  complex plot/relationship analysis; Qwen 3.8 Max: reserve). New task types `glossary`, `plot_analysis`,
+  `seo`. Direct DeepSeek/OpenAI/Anthropic/Gemini/Qwen providers stay in the catalog as alternatives.
+- **Reasoning switch** per route (default / off / on) and per benchmark run; applied only where the model's
+  catalog entry defines the request parameter (Qwen: `enable_thinking`); models without a known switch run
+  unchanged. Whether Atlas passes the parameter through is verified by the first approved test.
+
+Tests (2026-12-10): `pytest` **157 passed** (7 in `tests/test_ai_lab.py`: price rules, catalog and
+profiles, availability check without keys in output and without billing, fallback and ledger detail,
+benchmark approval and comparison, API).
+
+Limitations:
+- Prices are copied from provider pages and must be re-checked when providers change them.
+- Judge scores come from a model and are an aid; manual scores and spot checks remain necessary.
+
+## Credentials and decisions needed from the owner
+- **Authorised Chinese sources** (URLs + proof of permission) for real adapters, and the novel(s) for the
+  first end-to-end milestone. For the candidate sites: the terms review result and, per work, the licence
+  (text ingestion, RU/EN translation, territory, dates). Domains for ReadTheDrama and MyDramaNovel.
+- **AI provider keys** (any of DeepSeek, Qwen/DashScope, OpenAI, Anthropic, Gemini) and approval to set
+  `QF_AI_LIVE_CALLS_ENABLED=true`, plus budget limits.
+- **Telegram** bot token and chat id.
+- **VPS access** (Hostinger, Ubuntu 24.04) and approval before any production deployment or DNS change for
+  `studio.qivara.fun`.
+- Optional: S3-compatible storage (e.g. Cloudflare R2) for off-site backups and media.
+
+### Operator CLI for server-side runs (2026-12-10)
+- `app.cli prepare-source <domain> --novel-url URL --by WHO`: owner attestation, preset adapter test on that novel, activation (same code as the admin buttons, `app/services/sources/owner_ops.py`).
+- `app.cli import-test URL --limit 3 --by WHO`: add novel + import its first N free chapters, waits and prints chapter status.
+- `app.cli benchmark-create --novel-url URL --chapters 1,2,3 --models a,b --judge j --reasoning off|on --name N --by WHO [--approve-by WHO --max-cost USD]`: creates a run, prints the estimate; approves only under the cost cap. `app.cli benchmark-show <id>` prints status and summary.
+- robots.txt is always fetchable even when a source has a path allowlist (fix for jjwxc, allowlist /onebook.php).
+- Reasoning on: router adds 16 000 output tokens of headroom (thinking counts as output); an empty answer is recorded as paid but failed and the next fallback model is tried; benchmark marks it failed. Benchmark estimate for reasoning on now includes that reserve.
+- KnowledgeState is created insert-or-ignore (two runs on one novel no longer collide). import-test turns monitoring off for the test novel.
+- DeepSeek models: catalog reasoning switch {"thinking": {"type": "disabled"|"enabled"}} (DeepSeek API docs; Atlas pass-through not yet verified) and thinks_by_default, so they always get the 16k headroom. Re-seed fills reasoning_params where empty.
+- Benchmark mirrors production: up to 2 repair rounds for missing/empty/untranslated blocks with the same model; a partial edit keeps draft blocks; empty output counts every block missing; stop reasons, draft_missing and repair_calls in metrics; judge limit 6000+1000×models and a judge failure is recorded as judge_error.
+- 162 tests.
+
+## Qivara Drama — stage 1, Provider Tester (2026-12-11)
+
+Spec: `QIVARA_DRAMA_SPEC.md`. Details and provider research: `docs/QIVARA_DRAMA.md`.
+- Migration 0012 (up/down/up and `alembic check` clean): dramas, episodes, providers, video sources, novel links,
+  import jobs, check runs/results, reports, user watch states.
+- Import TXT/CSV/JSON/manual/TMDB ID, idempotent, exact identity only; the owner's 60-title list imports as 60
+  dramas (year 2026 stored as unverified), re-import changes nothing.
+- Adapters: MOCK (fixtures), YouTube Data API v3 and TMDB (official docs, tested with httpx.MockTransport only),
+  Kodik/MoStream/DramaBos/Movies Nexus/DramaAPI report BLOCKED with the reason and never send a request.
+- Check runs on the job queue: 429/timeout → retry with backoff, persistent failures end the run as `partial`,
+  daily unit budget, results idempotent per run × drama × provider, keys scrubbed from errors and evidence.
+- Reports: matrix, long/short separately, full-series coverage, RU/EN audio and subtitles separately, embed, geo,
+  error rate, latency, units/cost, gaps, test-based priority suggestion; CSV/JSON export.
+- Tests: `tests/test_drama.py` 29 passed. Full suite: 190 passed, 1 failed (pre-existing failure
+  `test_ai_lab.py::test_benchmark_repairs_missing_blocks_and_counts_empty_output`, also fails on the fix3 baseline).
+- CLI run with the real job engine on the dev DB: 60 dramas × 8 providers; mock found 3/ambiguous 1/errors 3,
+  all real providers BLOCKED (no keys / no verified contract).
+- Not verified: any live provider call (no keys provided), public player (stage 3), scheduler (stage 4).
