@@ -23,8 +23,12 @@ PRIORITY_QUEUES = ("adaptation", "general")
 SIGNAL_SUBJECTS = ("drama", "cluster", "candidate")
 
 
-class ContentCluster(UUIDPk, Timestamps, Base):
+class ContentCluster(Timestamps, Base):
+    """Factory's working record for a work. Its id IS the canonical_work_id (core_works.id, owned by Core)."""
     __tablename__ = "content_clusters"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("core_works.id", ondelete="CASCADE"),
+                                          primary_key=True)
 
     slug: Mapped[str] = mapped_column(String(200), unique=True)
     title_zh: Mapped[str | None] = mapped_column(String(500))

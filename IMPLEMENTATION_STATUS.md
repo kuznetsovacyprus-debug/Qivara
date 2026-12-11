@@ -586,3 +586,29 @@ Spec: `QIVARA_DRAMA_SPEC.md`. Details and provider research: `docs/QIVARA_DRAMA.
 - CLI run with the real job engine on the dev DB: 60 dramas × 8 providers; mock found 3/ambiguous 1/errors 3,
   all real providers BLOCKED (no keys / no verified contract).
 - Not verified: any live provider call (no keys provided), public player (stage 3), scheduler (stage 4).
+
+## QIVARA MASTER V3 merge (2026-12-11, stage 00 plan M1–M3)
+
+One branch for Factory, Drama and Qivara Core (`merge/v3`). Plan and audit: project folder
+`QIVARA_MASTER_V3/00_AUDIT_OUTPUT/`.
+- History: laptop `main` (baseline 1e535ec) → Core patch (Drama team, unchanged) → Grok branch (Dailymotion RU
+  ordinals) → Factory line from the project folder (Adaptation-First, Illustration Engine, Collector's Edition,
+  AI router and benchmark fixes).
+- One migration chain: 0012 drama_provider_tester, 0013 qivara_core_registries (Drama team ids kept),
+  0014 adaptation_first, 0015 illustration_engine, 0016 collector_edition (Factory, were 0012–0014),
+  0017 registry_unification. Production is on 0011, so no applied revision changed its id.
+- 0017: Core owns the work registry. `content_clusters.id` is now a foreign key to `core_works.id`, i.e. the
+  canonical_work_id. New clusters take their id from the registry (`registry.ensure_work_for_candidate/novel`);
+  a provisional cluster (drama whose original is unknown) gets a provisional work and keeps its id when the
+  original is identified (the registry's own work is merged into it). Existing clusters are backfilled; a cluster
+  whose novel/candidate already had a work gets a work row with its own id marked `merged_into` that work.
+  Illustration, Edition, premiere plans and collections key on the cluster id, so they use canonical_work_id
+  without changes.
+- Not done yet (next, stage 01/02): one admin section for adaptations (`/adaptation` Factory and `/adaptations`
+  Core both kept), one priority formula (V3 weights 25/20/20/15/10/10; Core's Translation Priority Score still
+  separate), one event catalogue, Factory→Drama HMAC client off (in one backend Drama is read directly; the
+  client only sends when QF_DRAMA_API_URL is set, which production does not set), cluster_members →
+  core_adaptation_links/core_work_localizations sync.
+- Checks: ruff clean; pytest 245 passed, 1 skipped (needs the owner's title list file); alembic upgrade head,
+  downgrade 0011, upgrade head, `alembic check` clean; 0017 backfill tested on sample rows incl. the duplicate case
+  and re-run; frontend `tsc --noEmit` and `next build` clean.

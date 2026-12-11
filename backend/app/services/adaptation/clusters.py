@@ -66,11 +66,18 @@ def ensure(db: Session, *, candidate: DiscoveryCandidate | None = None, novel: N
         c = provisional  # the drama's provisional cluster becomes the work's cluster
     created = c is None
     if created:
-        ttl_en = (drama.title_en if drama else None)
-        c = ContentCluster(id=uuid.uuid4(), slug=unique_slug(db, ttl_en, drama.title_ru if drama else None),
-                           availability={}, priority_breakdown={}, translation_approval={}, original_status="unknown",
-                           priority_queue="general", has_confirmed_adaptation=False)
-        db.add(c)
+        w = _canonical_work(db, candidate=candidate, novel=novel, drama=drama)
+        existing = db.get(ContentCluster, w.id)
+        if existing is not None:  # the registry already knows this work under a cluster: reuse it
+            c, created = existing, False
+        else:
+            ttl_en = (drama.title_en if drama else None)
+            c = ContentCluster(id=w.id, slug=unique_slug(db, ttl_en, drama.title_ru if drama else None),
+                               availability={}, priority_breakdown={}, translation_approval={},
+                               original_status="unknown", priority_queue="general", has_confirmed_adaptation=False)
+            db.add(c)
+    elif candidate is not None or novel is not None:
+        _attach_work(db, c, candidate=candidate, novel=novel)
     if candidate is not None and c.candidate_id is None:
         c.candidate_id = candidate.id
     if novel is not None and c.novel_id is None and not find(db, novel_id=novel.id):
@@ -100,6 +107,38 @@ def ensure(db: Session, *, candidate: DiscoveryCandidate | None = None, novel: N
     return c, created
 
 
+def _canonical_work(db: Session, *, candidate=None, novel=None, drama=None):
+    """The Core registry work (canonical_work_id) a new cluster stands for. Core owns the registry."""
+    from app.models.qcore import Work
+    from app.services.qcore import registry
+
+    if candidate is not None:
+        return registry.ensure_work_for_candidate(db, candidate)
+    if novel is not None and novel.title_zh:
+        return registry.ensure_work_for_novel(db, novel)
+    # a drama whose source novel is not known yet: a provisional work, merged once the original is identified
+    w = Work(id=uuid.uuid4(), work_type="novel", title_en=drama.title_en if drama else None,
+             title_ru=drama.title_ru if drama else None, description={}, genres=[], character_names=[],
+             metadata_sources=[], conflicts=[], priority_breakdown={},
+             notes="provisional: source novel of an adaptation not identified yet (Adaptation-First)")
+    db.add(w)
+    db.flush()
+    return w
+
+
+def _attach_work(db: Session, c: ContentCluster, *, candidate=None, novel=None) -> None:
+    """A provisional cluster learns its original: the registry work found for it is merged into the cluster's."""
+    from app.models.qcore import Work
+    from app.services.qcore import registry
+
+    own = db.get(Work, c.id)
+    if own is None or own.candidate_id or own.novel_id:
+        return  # already identified (or a pre-0017 row): nothing to attach
+    w = _canonical_work(db, candidate=candidate, novel=novel)
+    if w is not None and w.id != c.id and db.get(ContentCluster, w.id) is None:
+        registry.merge_works(db, c.id, w.id, by="adaptation-first")
+
+
 def merge(db: Session, *, keep: ContentCluster, drop: ContentCluster) -> None:
     for m in db.scalars(select(ClusterMember).where(ClusterMember.cluster_id == drop.id)).all():
         dup = db.scalar(select(ClusterMember).where(ClusterMember.cluster_id == keep.id, ClusterMember.kind == m.kind,
@@ -120,8 +159,12 @@ def merge(db: Session, *, keep: ContentCluster, drop: ContentCluster) -> None:
     keep.title_ru = keep.title_ru or drop.title_ru
     keep.manual_priority = keep.manual_priority if keep.manual_priority is not None else drop.manual_priority
     db.flush()
+    drop_id = drop.id
     db.delete(drop)
     db.flush()
+    from app.services.qcore import registry
+
+    registry.merge_works(db, keep.id, drop_id, by="adaptation-first")  # the old id answers through merged_into
 
 
 def add_member(db: Session, c: ContentCluster, kind: str, system: str, ref_type: str, ref_id: str, *,
