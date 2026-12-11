@@ -42,6 +42,12 @@ def test_episode_number_and_geo_parsing():
     assert episode_number("【昭阳公主】第12集 MOCK") == 12
     assert episode_number("The Shadow Sovereign EP03 (EngSub)") == 3
     assert episode_number("Принцесса Чжаоян 7 серия") == 7
+    assert episode_number("Принцесса Чжаоян 3-я серия") == 3
+    assert episode_number("Принцесса Чжаоян 12-я серия") == 12
+    assert episode_number("Принцесса Чжаоян 3-ая серия") == 3
+    assert episode_number("ПРИНЦЕССА 3-АЯ СЕРИЯ") == 3
+    assert episode_number("Принцесса Чжаоян 3-ья серия") == 3
+    assert episode_number("3-я") is None
     assert episode_number("Принцесса Чжаоян трейлер") is None
     assert geo_rules(["allow"]) == {}
     assert geo_rules(["allow", "ru", "kz"]) == {"allowed": ["KZ", "RU"]}
@@ -78,6 +84,30 @@ def test_dailymotion_matches_official_owner_episodes(db):
     srcs = db.scalars(select(VideoSource)).all()
     assert sorted(s.embed_url for s in srcs) == ["https://www.dailymotion.com/embed/video/xv1",
                                                  "https://www.dailymotion.com/embed/video/xv2"]
+
+
+def test_dailymotion_ordinal_episode_skips_trailer(db):
+    d, ps = _drama(db)
+    providers.update(db, ps["dailymotion"], {"enabled": True, "config": {"official_owner_ids": ["xOFFICIAL"]}}, ACTOR)
+    db.commit()
+
+    def video(vid, title):
+        return {"id": vid, "title": title, "duration": 2700, "allow_embed": True, "geoblocking": ["allow"],
+                "language": "ru", "owner": "xOFFICIAL", "owner.username": "official", "private": False,
+                "status": "published"}
+
+    def handle(req):
+        if req.url.params["search"] != "Принцесса Чжаоян":
+            return httpx.Response(200, json={"list": [], "has_more": False})
+        return httpx.Response(200, json={"has_more": False, "list": [
+            video("xvT", "Принцесса Чжаоян 3-я серия трейлер"),
+            video("xv1", "Принцесса Чжаоян 3-я серия")]})
+
+    run = _exec(db, "dailymotion", transport=httpx.MockTransport(handle))
+    r = _result(db, run, "Принцесса Чжаоян", "dailymotion")
+    assert r.status == "found" and r.full_episodes == 1
+    assert [s.embed_url for s in db.scalars(select(VideoSource)).all()] == [
+        "https://www.dailymotion.com/embed/video/xv1"]
 
 
 def test_dailymotion_without_owner_allowlist_is_ambiguous(db):
