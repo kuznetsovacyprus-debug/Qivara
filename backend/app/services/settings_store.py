@@ -115,6 +115,11 @@ DEFAULTS: dict[str, object] = {
     "edition_complete_threshold": 90,  # Edition Readiness Score for "Collector's Edition Complete"
     "edition_quotes_per_chapter": 2,
     "edition_music_enabled": False,  # licensed music metadata only, off by default
+    # Qivara Drama is an information portal + watch tracker, not a video aggregator (owner decision 2026-12-11,
+    # ADR-0002). Video providers, Provider Tester, episode video sources and manual episode links are archived
+    # behind this flag; code and data are kept (branch archive/drama-video-providers). Official YouTube trailers
+    # and confirmed "where to watch" links are not affected.
+    "drama_video_providers_enabled": False,
 }
 
 

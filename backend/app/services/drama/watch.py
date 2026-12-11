@@ -60,5 +60,10 @@ def where_to_watch(db: Session, d: Drama) -> dict:
         if t:
             search.append({"service": s["slug"], "name": s["name"], "region": s.get("region"),
                            "url": s["url"].replace("{q}", quote(t)), "query": t, "kind": "search"})
+    from app.services import settings_store
+
+    if not settings_store.get(db, "drama_video_providers_enabled"):
+        # ADR-0002: no full-episode playback and no unconfirmed search links; only confirmed official platforms
+        playable, search = False, []
     return {"drama_id": str(d.id), "playable_on_site": playable, "show_fallback": not playable,
             "official": official, "official_attribution": "JustWatch" if official else None, "search": search}

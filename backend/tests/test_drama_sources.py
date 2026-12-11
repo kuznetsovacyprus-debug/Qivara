@@ -10,6 +10,15 @@ from app.services.drama import importer, manual_links, providers, tester, watch
 from app.services.drama.adapters.dailymotion import episode_number, geo_rules
 from tests.test_drama import ACTOR, DEFAULTS, _result, _run, _seed
 
+
+@pytest.fixture(autouse=True)
+def _video_features_on(monkeypatch):
+    """These tests cover the archived video-provider code (ADR-0002), so they turn its flag on."""
+    from app.services import settings_store
+
+    monkeypatch.setitem(settings_store.DEFAULTS, "drama_video_providers_enabled", True)
+
+
 RT1 = "0123456789abcdef0123456789abcdef"
 RT2 = "fedcba9876543210fedcba9876543210"
 

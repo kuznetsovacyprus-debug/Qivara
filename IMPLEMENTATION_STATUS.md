@@ -612,3 +612,17 @@ One branch for Factory, Drama and Qivara Core (`merge/v3`). Plan and audit: proj
 - Checks: ruff clean; pytest 245 passed, 1 skipped (needs the owner's title list file); alembic upgrade head,
   downgrade 0011, upgrade head, `alembic check` clean; 0017 backfill tested on sample rows incl. the duplicate case
   and re-run; frontend `tsc --noEmit` and `next build` clean.
+
+## Qivara Drama: information portal, not a video aggregator (2026-12-11, ADR-0002)
+
+Owner decision: no full-episode players, no Provider Tester, no video aggregation/monitoring/proxying, no
+third-party dubs/subtitles. Existing code kept and switched off; nothing deleted.
+- Setting `drama_video_providers_enabled` (default false): `/api/v1/drama/providers*`, `/check-runs*`,
+  `/results/*/manual`, `/dramas/*/manual-links` answer 410; job `drama.check_run` is skipped; CLI `drama-check` and
+  `drama-seed-providers` refuse; admin menu hides Providers and Tester. `/dramas/{id}/watch` returns only confirmed
+  official platforms (no on-site playback, no search links).
+- Full pre-switch code: branch `archive/drama-video-providers`. Tables and data unchanged.
+- Tests: `tests/test_drama_archived_video.py`; the archived-code tests turn the flag on for themselves.
+- Next (stage 02/04): Official Trailer (YouTube, official channels, nocookie, click-to-load), Where to Watch with
+  region/languages/access/last-checked, people/characters/studios/events, Personal Drama Tracker (Website-owned),
+  demand by work and locale (EN/RU) in Core.

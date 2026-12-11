@@ -1,5 +1,7 @@
 # Qivara Drama & Short Drama — модуль в Qivara Factory
 
+> **11.12.2026, ADR-0002:** Qivara Drama — информационный портал и трекер, не видеоагрегатор. Provider Tester, видеопровайдеры, источники серий и ручные ссылки на серии выключены настройкой `drama_video_providers_enabled` (по умолчанию false; API отвечает 410). Код до отключения — ветка `archive/drama-video-providers`. См. `docs/adr/ADR-0002-drama-information-portal.md`.
+
 Спецификация: `QIVARA_DRAMA_SPEC.md`. Модуль встроен в Factory: общие пользователи, RBAC, аудит, шифрование
 ключей, очередь задач и Telegram. Отдельной базы и отдельных пользователей нет.
 

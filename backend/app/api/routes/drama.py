@@ -34,6 +34,16 @@ from app.services.drama.adapters import REGISTRY
 from app.services.drama.urls import frame_src_allowlist
 
 router = APIRouter(prefix="/api/v1/drama", tags=["drama"])
+
+
+def video_features(db: Session = Depends(get_db)) -> None:
+    """Archived features (ADR-0002): answer 410 Gone unless the owner turns them back on."""
+    from app.services import settings_store
+
+    if not settings_store.get(db, "drama_video_providers_enabled"):
+        raise HTTPException(410, "Video providers and the Provider Tester are archived (Qivara Drama is an "
+                                 "information portal and watch tracker). Setting: drama_video_providers_enabled.")
+
 MAX_UPLOAD = 2 * 1024 * 1024
 
 
@@ -190,7 +200,7 @@ class ManualLinksIn(BaseModel):
     links: dict[str, str | None]  # {"1": "https://rutube.ru/video/<id>/", "2": null (= remove)}
 
 
-@router.put("/dramas/{drama_id}/manual-links")
+@router.put("/dramas/{drama_id}/manual-links", dependencies=[Depends(video_features)])
 def put_manual_links(drama_id: str, body: ManualLinksIn, actor: Actor = Depends(editor), db: Session = Depends(get_db)):
     """Episode links for providers without a search API. The next tester run verifies them."""
     d = db.get(Drama, _uuid(drama_id))
@@ -252,13 +262,14 @@ def list_imports(actor: Actor = Depends(viewer), db: Session = Depends(get_db)):
 
 # ------------------------------------------------------------------ providers
 
-@router.get("/providers")
+
+@router.get("/providers", dependencies=[Depends(video_features)])
 def list_providers(actor: Actor = Depends(viewer), db: Session = Depends(get_db)):
     ps = db.scalars(select(VideoProvider).order_by(VideoProvider.priority, VideoProvider.slug)).all()
     return {"items": [provider_out(p) for p in ps], "frame_src": frame_src_allowlist(ps)}
 
 
-@router.post("/providers/seed")
+@router.post("/providers/seed", dependencies=[Depends(video_features)])
 def seed_providers(actor: Actor = Depends(admin), db: Session = Depends(get_db)):
     created = providers.seed(db)
     audit.record(db, actor, "drama.providers_seeded", None, None, {"created": created})
@@ -266,7 +277,7 @@ def seed_providers(actor: Actor = Depends(admin), db: Session = Depends(get_db))
     return {"created": created}
 
 
-@router.patch("/providers/{provider_id}")
+@router.patch("/providers/{provider_id}", dependencies=[Depends(video_features)])
 def patch_provider(provider_id: str, body: dict, actor: Actor = Depends(admin), db: Session = Depends(get_db)):
     p = db.get(VideoProvider, _uuid(provider_id))
     if p is None:
@@ -289,7 +300,7 @@ class RunIn(BaseModel):
     name: str | None = Field(None, max_length=200)
 
 
-@router.post("/check-runs")
+@router.post("/check-runs", dependencies=[Depends(video_features)])
 def create_run(body: RunIn, actor: Actor = Depends(operator), db: Session = Depends(get_db)):
     try:
         run = tester.create_run(db, actor, body.provider_ids, body.drama_ids, body.segment, body.name, body.country)
@@ -303,13 +314,13 @@ def create_run(body: RunIn, actor: Actor = Depends(operator), db: Session = Depe
     return run_out(run)
 
 
-@router.get("/check-runs")
+@router.get("/check-runs", dependencies=[Depends(video_features)])
 def list_runs(actor: Actor = Depends(viewer), db: Session = Depends(get_db)):
     rows = db.scalars(select(ProviderCheckRun).order_by(ProviderCheckRun.created_at.desc()).limit(100)).all()
     return {"items": [run_out(r) for r in rows]}
 
 
-@router.get("/check-runs/{run_id}")
+@router.get("/check-runs/{run_id}", dependencies=[Depends(video_features)])
 def get_run(run_id: str, actor: Actor = Depends(viewer), db: Session = Depends(get_db)):
     r = db.get(ProviderCheckRun, _uuid(run_id))
     if r is None:
@@ -317,7 +328,7 @@ def get_run(run_id: str, actor: Actor = Depends(viewer), db: Session = Depends(g
     return {**run_out(r), "report": tester.latest_report(db, r.id)}
 
 
-@router.get("/check-runs/{run_id}/results")
+@router.get("/check-runs/{run_id}/results", dependencies=[Depends(video_features)])
 def run_results(run_id: str, actor: Actor = Depends(viewer), db: Session = Depends(get_db)):
     rows = db.scalars(select(ProviderCheckResult).where(ProviderCheckResult.run_id == _uuid(run_id))).all()
     return {"items": [{"id": str(r.id), "drama_id": str(r.drama_id), "provider_id": str(r.provider_id),
@@ -331,7 +342,7 @@ def run_results(run_id: str, actor: Actor = Depends(viewer), db: Session = Depen
                        "error_message": r.error_message, "is_mock": r.is_mock, "evidence": r.evidence} for r in rows]}
 
 
-@router.get("/check-runs/{run_id}/export.{fmt}")
+@router.get("/check-runs/{run_id}/export.{fmt}", dependencies=[Depends(video_features)])
 def export_run(run_id: str, fmt: str, actor: Actor = Depends(viewer), db: Session = Depends(get_db)):
     r = db.get(ProviderCheckRun, _uuid(run_id))
     if r is None:
@@ -352,7 +363,7 @@ class ManualCheckIn(BaseModel):
     mobile: str | None = None
 
 
-@router.post("/results/{result_id}/manual")
+@router.post("/results/{result_id}/manual", dependencies=[Depends(video_features)])
 def manual_check(result_id: str, body: ManualCheckIn, actor: Actor = Depends(operator), db: Session = Depends(get_db)):
     try:
         tester.record_manual(db, actor, _uuid(result_id), body.ads, body.mobile)

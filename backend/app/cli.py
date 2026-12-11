@@ -355,6 +355,9 @@ def main(argv=None) -> int:
         with session_scope() as db:
             print(core_jobs.tick(db))
     elif a.cmd == "drama-seed-providers":
+        if not _video_features_on():
+            print("Archived: video providers / Provider Tester are off (ADR-0002, drama_video_providers_enabled).")
+            return 2
         from app.services.drama import providers
 
         with session_scope() as db:
@@ -362,8 +365,18 @@ def main(argv=None) -> int:
     elif a.cmd == "drama-import":
         return drama_import(a)
     elif a.cmd == "drama-check":
+        if not _video_features_on():
+            print("Archived: video providers / Provider Tester are off (ADR-0002, drama_video_providers_enabled).")
+            return 2
         return drama_check(a)
     return 0
+
+
+def _video_features_on() -> bool:
+    from app.services import settings_store
+
+    with session_scope() as db:
+        return bool(settings_store.get(db, "drama_video_providers_enabled"))
 
 
 def drama_import(a) -> int:

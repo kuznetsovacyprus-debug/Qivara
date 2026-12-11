@@ -23,6 +23,15 @@ from app.services.drama import importer, links, providers, tester
 from app.services.drama.urls import validate_embed_url
 from tests.conftest import run_jobs
 
+
+@pytest.fixture(autouse=True)
+def _video_features_on(monkeypatch):
+    """These tests cover the archived video-provider code (ADR-0002), so they turn its flag on."""
+    from app.services import settings_store
+
+    monkeypatch.setitem(settings_store.DEFAULTS, "drama_video_providers_enabled", True)
+
+
 BACKEND = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LIST_60 = os.path.join(BACKEND, "data", "chinese_dramas_2026.txt")
 ACTOR = Actor("user", None, "tester@example.com", role="admin")

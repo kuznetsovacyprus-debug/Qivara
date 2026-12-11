@@ -6,7 +6,7 @@ import { api } from "@/lib/api";
 import { useT } from "@/lib/i18n";
 
 const NAV = [
-  ["/", "dashboard"], ["/novels", "novels"], ["/sources", "sources"], ["/imports", "imports"], ["/discovery", "discovery"], ["/dramas", "dramas"], ["/qdrama", "qd_catalog"], ["/qdrama/providers", "qd_providers"], ["/qdrama/tester", "qd_tester"], ["/adaptation", "adaptation"], ["/adaptations", "adaptations"], ["/adaptations/discovery", "drama_discovery"], ["/illustration", "illustration"], ["/edition", "edition"], ["/reports", "reports"], ["/jobs", "jobs"],
+  ["/", "dashboard"], ["/novels", "novels"], ["/sources", "sources"], ["/imports", "imports"], ["/discovery", "discovery"], ["/dramas", "dramas"], ["/qdrama", "qd_catalog"], ["/adaptation", "adaptation"], ["/adaptations", "adaptations"], ["/adaptations/discovery", "drama_discovery"], ["/illustration", "illustration"], ["/edition", "edition"], ["/reports", "reports"], ["/jobs", "jobs"],
   ["/ai", "ai"], ["/ai/lab", "ai_lab"], ["/ai/benchmarks", "benchmark_lab"], ["/costs", "costs"], ["/settings", "settings"],
 ];
 
