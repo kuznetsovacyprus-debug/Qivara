@@ -6,7 +6,8 @@ https://www.dailymotion.com/embed/video/{xid}.
 
 Matching is conservative, like YouTube: only videos uploaded by an owner in config.official_owner_ids count,
 and only when the video title contains one of the drama's exact titles and carries an episode number
-(第N集 / EP N / Episode N / N серия). Trailers, OST, behind-the-scenes clips and short clips are skipped.
+(第N集 / EP N / Episode N / N серия / N-я серия / N-ая серия / N-ья серия). Trailers, OST,
+behind-the-scenes clips and short clips are skipped.
 Without an owner allowlist every hit is 'ambiguous' for manual review.
 """
 import re
@@ -25,7 +26,8 @@ from app.services.drama.normalize import norm_title
 BASE = "https://api.dailymotion.com"
 FIELDS = "id,title,duration,allow_embed,geoblocking,language,owner,owner.username,private,status"
 _EP = [re.compile(p, re.I) for p in (
-    r"第\s*(\d{1,3})\s*[集话話]", r"\bEP\.?\s*(\d{1,3})\b", r"\bEpisode\s*(\d{1,3})\b", r"\b(\d{1,3})\s*сери[яи]",
+    r"第\s*(\d{1,3})\s*[集话話]", r"\bEP\.?\s*(\d{1,3})\b", r"\bEpisode\s*(\d{1,3})\b",
+    r"\b(\d{1,3})(?:-(?:ая|ья|я))?\s*сери[яи]",
     r"сери[яи]\s*(\d{1,3})\b", r"\bE(\d{1,3})\b")]
 _SKIP = re.compile(r"预告|片花|花絮|彩蛋|主题曲|插曲|\bOST\b|\bMV\b|trailer|teaser|preview|behind the scenes|"
                    r"трейлер|тизер", re.I)
