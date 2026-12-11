@@ -1,6 +1,7 @@
 "use client";
 import Link from "next/link";
 import { use, useState } from "react";
+import { NovelAdaptationsBlock } from "@/components/AdaptationBlocks";
 import { Badge, Err } from "@/components/Shell";
 import { api } from "@/lib/api";
 import { fmtDate, useApi } from "@/lib/hooks";
@@ -55,6 +56,8 @@ export default function NovelDetail({ params }: { params: Promise<{ id: string }
           <div className="err">Numbering: missing {JSON.stringify(n.numbering.gaps)} duplicates {JSON.stringify(n.numbering.duplicates)}</div>}
         <Err e={err} />
       </div>
+
+      <NovelAdaptationsBlock novelId={id} />
 
       <h2>{t("rights")}</h2>
       <div className="panel">

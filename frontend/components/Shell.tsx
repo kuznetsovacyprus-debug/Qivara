@@ -6,7 +6,7 @@ import { api } from "@/lib/api";
 import { useT } from "@/lib/i18n";
 
 const NAV = [
-  ["/", "dashboard"], ["/novels", "novels"], ["/sources", "sources"], ["/imports", "imports"], ["/discovery", "discovery"], ["/dramas", "dramas"], ["/qdrama", "qd_catalog"], ["/qdrama/providers", "qd_providers"], ["/qdrama/tester", "qd_tester"], ["/reports", "reports"], ["/jobs", "jobs"],
+  ["/", "dashboard"], ["/novels", "novels"], ["/sources", "sources"], ["/imports", "imports"], ["/discovery", "discovery"], ["/dramas", "dramas"], ["/qdrama", "qd_catalog"], ["/qdrama/providers", "qd_providers"], ["/qdrama/tester", "qd_tester"], ["/adaptations", "adaptations"], ["/adaptations/discovery", "drama_discovery"], ["/reports", "reports"], ["/jobs", "jobs"],
   ["/ai", "ai"], ["/ai/lab", "ai_lab"], ["/ai/benchmarks", "benchmark_lab"], ["/costs", "costs"], ["/settings", "settings"],
 ];
 
@@ -22,7 +22,7 @@ export default function Shell({ children }: { children: React.ReactNode }) {
       <nav className="side">
         <div className="brand">Qivara Factory</div>
         {NAV.map(([href, key]) => (
-          <Link key={href} href={href} className={(href === "/" || href === "/qdrama" ? path === href : path.startsWith(href)) ? "active" : ""}>{t(key)}</Link>
+          <Link key={href} href={href} className={(href === "/" || href === "/qdrama" || href === "/adaptations" ? path === href : path.startsWith(href)) ? "active" : ""}>{t(key)}</Link>
         ))}
         <div style={{ marginTop: 24, padding: "0 10px", fontSize: 12, color: "#94a3b8" }}>
           <div>{me?.user?.email} ({me?.user?.role})</div>

@@ -28,6 +28,8 @@ dependencies = [
   "charset-normalizer>=3.3",
   "python-multipart>=0.0.9",
   "croniter>=2.0",
+  "pypinyin>=0.51",  # Qivara Core: pinyin keys for title matching
+  "opencc-python-reimplemented>=0.1.7",  # Qivara Core: simplified/traditional Chinese conversion
 ]
 
 [dependency-groups]

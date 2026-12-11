@@ -10,7 +10,7 @@ from app.models.base import Base, Timestamps, UUIDPk
 
 PROVIDER_KINDS = ("openai_compatible", "anthropic", "gemini", "mock")
 TASK_TYPES = (
-    "analysis", "entity_extraction", "translation_en", "translation_ru", "edit_en", "edit_ru",
+    "analysis", "entity_extraction", "translation_en", "translation_ru", "edit_en", "edit_ru", "adaptation_matching",
     "qa", "summary", "parser_config", "dna", "glossary", "plot_analysis", "seo",
 )
 REASONING_MODES = ("default", "off", "on")

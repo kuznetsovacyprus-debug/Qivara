@@ -28,6 +28,7 @@ celery_app.conf.update(
         "rights": {"task": "qf.rights_tick", "schedule": 3600.0},
         "outbox": {"task": "qf.outbox_dispatch", "schedule": 10.0},
         "imports": {"task": "qf.imports_tick", "schedule": 30.0},
+        "core": {"task": "qf.core_tick", "schedule": 600.0},
     },
 )
 log = get_logger(__name__)
@@ -114,3 +115,12 @@ def imports_tick() -> int:
 
     with session_scope() as db:
         return imports.refresh_active(db)
+
+
+@celery_app.task(name="qf.core_tick")
+def core_tick() -> dict:
+    """Qivara Core: localization statuses (translation events) and Translation Priority Scores."""
+    from app.services.qcore import jobs as core_jobs
+
+    with session_scope() as db:
+        return core_jobs.tick(db)

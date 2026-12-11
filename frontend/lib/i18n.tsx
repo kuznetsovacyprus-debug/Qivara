@@ -3,6 +3,7 @@ import { createContext, useContext, useEffect, useState } from "react";
 
 type Dict = Record<string, string>;
 const ru: Dict = {
+  adaptations: "Экранизации: управление", drama_discovery: "Drama-Driven Novel Discovery",
   qd_catalog: "Qivara Drama: каталог", qd_providers: "Qivara Drama: поставщики", qd_tester: "Qivara Drama: тестер",
   qd_import: "Импорт списка (TXT / CSV / JSON)", qd_manual: "Добавить вручную", qd_run: "Запустить проверку",
   qd_catalog_note: "Записи объединяются только по точному названию (без учёта регистра и знаков) с тем же годом и страной или по TMDB ID. Похожие названия создают отдельные записи. Расхождения не перезаписываются, а помечаются на проверку.",
@@ -49,6 +50,7 @@ const ru: Dict = {
   diagnostic: "Диагностическая задача", live_off: "Платные AI-вызовы отключены (QF_AI_LIVE_CALLS_ENABLED=false)",
 };
 const en: Dict = {
+  adaptations: "Adaptation Management", drama_discovery: "Drama-Driven Novel Discovery",
   qd_catalog: "Qivara Drama: catalog", qd_providers: "Qivara Drama: providers", qd_tester: "Qivara Drama: tester",
   qd_import: "Import list (TXT / CSV / JSON)", qd_manual: "Add manually", qd_run: "Run check",
   qd_catalog_note: "Records merge only on an exact title (case/punctuation-insensitive) with the same year and country, or on TMDB ID. Similar titles stay separate. Conflicting values are never overwritten; they are flagged for review.",

@@ -46,6 +46,28 @@ DEFAULTS: dict[str, object] = {
     "glossary_auto_lock_confidence": 0.9,  # minimum entity confidence for automatic locking
     "ai_active_profile": None,  # economy | balanced | premium, set when a profile is applied
     "ai_last_availability": None,  # last free availability check (model lists), no secrets
+    # ---- Qivara Core: adaptation matching (Factory <-> Drama)
+    "matching_auto_confirm_threshold": 0.9,  # auto-confirm only with strong evidence AND confidence >= this
+    "matching_candidate_threshold": 0.35,  # below: no link is recorded
+    "matching_ai_enabled": True,  # AI extraction from source text (route adaptation_matching; kill switch applies)
+    "matching_ai_daily_cost_limit": 1.0,  # in the AI route's currency
+    "matching_ai_monthly_cost_limit": 15.0,
+    "matching_daily_search_limit": 300,  # metadata/search API queries per UTC day (cache hits are free)
+    "matching_monthly_search_limit": 5000,
+    "matching_cache_days": 30,
+    "metadata_adapters": {},  # {"wikidata": {"enabled": true}, "web_search": {"enabled": false}}
+    "matching_query_templates": {
+        "drama": ["{title} 原著小说", "{title} 改编自", "{title} 原著作者", "{title} 根据小说改编"],
+        "novel": ["{title} 影视化", "{title} 电视剧", "{title} 短剧"],
+    },
+    "factory_auto_candidates": True,  # a drama's missing source novel becomes a Factory discovery candidate
+    "drama_auto_import": True,  # a confident missing adaptation (aired/airing) is imported unpublished for review
+    "translation_priority_weights": {"drama_popularity": 20, "card_views": 10, "searches": 10, "favorites": 10,
+                                     "novel_clicks": 10, "premiere_proximity": 15, "interest_growth": 10,
+                                     "announced_adaptation": 5, "missing_translation": 10},
+    "translation_priority_half_values": {"drama_popularity": 50, "card_views": 500, "searches": 100,
+                                         "favorites": 50, "novel_clicks": 50},
+    "public_drama_url_template": "/drama/{drama_id}",  # site link for "Watch Drama" (published dramas only)
 }
 
 

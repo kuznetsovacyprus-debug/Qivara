@@ -252,3 +252,4 @@ def ai_benchmark_run(ctx: JobContext) -> dict:
 
     return benchmark.run(ctx.payload["run_id"])  # no automatic retry: a retry would pay again
 from app.services.drama import jobs as _drama_jobs  # noqa: E402,F401  registers drama.check_run
+from app.services.qcore import jobs as _core_jobs  # noqa: E402,F401  registers core.* jobs

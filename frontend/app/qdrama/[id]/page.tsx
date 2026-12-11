@@ -1,5 +1,6 @@
 "use client";
 import { use, useState } from "react";
+import { DramaSourceBlock } from "@/components/AdaptationBlocks";
 import { Err } from "@/components/Shell";
 import { api } from "@/lib/api";
 import { useApi } from "@/lib/hooks";
@@ -71,6 +72,7 @@ export default function QDramaCard({ params }: { params: Promise<{ id: string }>
           {manual.map(([p, eps]: any) => <div key={p} className="muted">{p}: серии {Object.keys(eps).sort((a, b) => +a - +b).join(", ") || "—"}</div>)}
         </div>
       </div>
+      <DramaSourceBlock dramaId={id} />
       <h2>Серии в плеере</h2>
       <table><thead><tr><th>#</th><th>источники</th></tr></thead>
         <tbody>{d.episodes?.map((e: any) => <tr key={e.id}><td>{e.number}</td>

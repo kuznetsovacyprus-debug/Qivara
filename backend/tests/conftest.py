@@ -42,7 +42,19 @@ def _clean():
         c.execute(text(f"TRUNCATE {names} RESTART IDENTITY CASCADE"))
     get_redis().flushdb()
     clear_mock_responders()
+    _offline_metadata_sources()
     yield
+
+
+def _offline_metadata_sources():
+    """Qivara Core metadata adapters never reach the network in tests: empty answers unless a test injects data."""
+    import httpx
+
+    from app.services.qcore import sources
+
+    empty = httpx.MockTransport(lambda r: httpx.Response(200, json={"results": {"bindings": []}, "web": {"results": []}}))
+    for name in ("wikidata", "web_search"):
+        sources.set_transport(name, empty)
 
 
 @pytest.fixture

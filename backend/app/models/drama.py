@@ -60,6 +60,10 @@ class Drama(UUIDPk, Timestamps, Base):
     needs_review: Mapped[bool] = mapped_column(Boolean, default=False)
     review_notes: Mapped[list] = mapped_column(JSONB, default=list)
     published: Mapped[bool] = mapped_column(Boolean, default=False)  # public catalog visibility (stage 3)
+    # Qivara Core (0013): external popularity as observed (e.g. TMDB), NULL = unknown
+    popularity: Mapped[float | None] = mapped_column(Float)
+    popularity_source: Mapped[str | None] = mapped_column(String(50))
+    popularity_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class Episode(UUIDPk, Timestamps, Base):

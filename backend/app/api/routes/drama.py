@@ -175,6 +175,12 @@ def patch_drama(drama_id: str, body: dict, actor: Actor = Depends(editor), db: S
     if "episode_count" in body:
         d.episode_count_source = "manual" if body["episode_count"] else None
     audit.record(db, actor, "drama.updated", "drama", d.id, {"fields": sorted(body)})
+    if set(body) & {"title_ru", "title_en", "title_original", "alt_titles", "tmdb_id", "year", "drama_type",
+                    "synopsis", "external_ids"}:
+        from app.services.qcore import events
+
+        events.emit(db, "drama.metadata.updated", "drama", d.id, {"drama_id": str(d.id), "fields": sorted(body),
+                                                                  "origin": f"manual:{actor.label}"[:100]})
     db.commit()
     return drama_out(d)
 

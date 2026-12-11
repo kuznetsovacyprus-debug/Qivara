@@ -210,6 +210,53 @@ def benchmark_show(run_id: str) -> None:
         print(json.dumps(r.summary or {}, ensure_ascii=False, indent=1))
 
 
+def core_match(a) -> int:
+    """Mass matching of the existing catalogs. --inline runs everything here (handy on a laptop without workers)."""
+    from sqlalchemy import select
+
+    from app.models import Drama, Work
+    from app.services.jobs import engine
+    from app.services.qcore import matching
+
+    if not a.inline:
+        from app.models.base import utcnow
+
+        run = utcnow().strftime("%Y%m%d%H%M%S")
+        with session_scope() as db:
+            job, _ = engine.enqueue(db, "core.bulk_match", {"scope": a.scope, "use_sources": not a.no_sources,
+                                                            "run": run}, idempotency_key=f"core.bulk_match:{run}",
+                                    created_by="cli")
+            print(f"queued core.bulk_match job {job.id}")
+        return 0
+    from app.models import DiscoveryCandidate, Novel
+    from app.services.qcore import registry
+
+    with session_scope() as db:
+        for nv in db.scalars(select(Novel).where(Novel.title_zh.isnot(None))).all():
+            registry.ensure_work_for_novel(db, nv)
+        for c in db.scalars(select(DiscoveryCandidate)).all():
+            registry.ensure_work_for_candidate(db, c)
+        drama_ids = [d for (d,) in db.execute(select(Drama.id)).all()]
+        work_ids = [w for (w,) in db.execute(select(Work.id).where(Work.merged_into_id.is_(None))).all()]
+    stats = {"dramas": 0, "works": 0, "links": 0, "errors": 0}
+    if a.scope in ("all", "dramas"):
+        for did in drama_ids:
+            with session_scope() as db:
+                out = matching.match_drama(db, did, use_sources=not a.no_sources)
+            stats["dramas"] += 1
+            stats["links"] += len(out.get("links", []))
+            stats["errors"] += len(out.get("errors", []))
+            print(f"drama {did}: {len(out.get('links', []))} link(s) {'; '.join(out.get('errors', []))}")
+    if a.scope in ("all", "works"):
+        for wid in work_ids:
+            with session_scope() as db:
+                out = matching.match_work(db, wid, use_sources=not a.no_sources)
+            stats["works"] += 1
+            stats["links"] += len(out.get("links", []))
+    print(stats)
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="app.cli")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -260,6 +307,11 @@ def main(argv=None) -> int:
     dc.add_argument("--by", required=True)
     dc.add_argument("--inline", action="store_true", help="run in this process instead of the worker queue")
     dc.add_argument("--out", help="write the report JSON here")
+    cm = sub.add_parser("core-match", help="Qivara Core: backfill the registry and match Factory <-> Drama")
+    cm.add_argument("--scope", default="all", choices=["all", "works", "dramas"])
+    cm.add_argument("--no-sources", action="store_true", help="registry only: no external queries, no AI")
+    cm.add_argument("--inline", action="store_true", help="run matching in this process instead of the queue")
+    sub.add_parser("core-tick", help="Qivara Core: sync translation statuses and recompute priorities")
     a = ap.parse_args(argv)
     if a.cmd == "gen-key":
         print(generate_key())
@@ -295,6 +347,13 @@ def main(argv=None) -> int:
         benchmark_create(a)
     elif a.cmd == "benchmark-show":
         benchmark_show(a.run_id)
+    elif a.cmd == "core-match":
+        return core_match(a)
+    elif a.cmd == "core-tick":
+        from app.services.qcore import jobs as core_jobs
+
+        with session_scope() as db:
+            print(core_jobs.tick(db))
     elif a.cmd == "drama-seed-providers":
         from app.services.drama import providers
 

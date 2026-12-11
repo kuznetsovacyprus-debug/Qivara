@@ -23,8 +23,28 @@ log = get_logger(__name__)
 SCHEMA_VERSION = 1
 MAX_ATTEMPTS = 6
 EVENT_TYPES = ("novel.discovered", "novel.imported", "chapter.ingested", "chapter.revised", "source.blocked",
-               "adapter.failed", "drama.updated", "rights.expiring", "knowledge.upsert", "knowledge.withdrawn")
+               "adapter.failed", "drama.updated", "rights.expiring", "knowledge.upsert", "knowledge.withdrawn",
+               # Qivara Core: Factory <-> Drama integration (services/qcore/events.py)
+               "novel.translation.started", "novel.translation.completed", "novel.published",
+               "novel.metadata.updated", "drama.discovered", "drama.imported", "drama.metadata.updated",
+               "drama.popularity.updated", "drama.release.announced", "adaptation.candidate.found",
+               "adaptation.confirmed", "adaptation.rejected")
 FORBIDDEN_KEYS = {"content_text", "paragraphs", "text", "raw_html", "content"}
+# secrets never travel through events (and so never reach consumers' logs)
+SECRET_KEY_PARTS = ("password", "secret", "token", "api_key", "apikey", "authorization", "credential", "cookie")
+
+
+def _secret_keys(payload, path: str = "") -> list[str]:
+    found = []
+    if isinstance(payload, dict):
+        for k, v in payload.items():
+            if any(part in str(k).lower() for part in SECRET_KEY_PARTS):
+                found.append(path + str(k))
+            found += _secret_keys(v, f"{path}{k}.")
+    elif isinstance(payload, list):
+        for v in payload:
+            found += _secret_keys(v, path)
+    return found
 
 
 @dataclass
@@ -46,6 +66,7 @@ def consumer(name: str, *event_types: str):
 
 def _ensure_consumers() -> None:
     from app.services import story_intake  # noqa: F401  (registers the Story Intelligence intake consumer)
+    from app.services.qcore import events  # noqa: F401  (registers the Qivara Core consumers)
 
 
 def emit(db: Session, event_type: str, aggregate_type: str, aggregate_id, payload: dict) -> OutboxEvent:
@@ -54,6 +75,9 @@ def emit(db: Session, event_type: str, aggregate_type: str, aggregate_id, payloa
     bad = FORBIDDEN_KEYS & set(payload)
     if bad:
         raise ValueError(f"event payload must not carry text fields: {sorted(bad)}")
+    secret = _secret_keys(payload)
+    if secret:
+        raise ValueError(f"event payload must not carry secrets: {secret}")
     now = utcnow()
     eid = uuid.uuid4()
     body = {"event_id": str(eid), "event_type": event_type, "schema_version": SCHEMA_VERSION,

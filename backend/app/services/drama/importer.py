@@ -155,6 +155,7 @@ def upsert(db: Session, row: dict, origin: str) -> tuple[Drama, str]:
                   origin=origin[:100], synopsis={}, poster_provenance={}, review_notes=[])
         db.add(d)
         db.flush()
+        _emit(db, "drama.imported", d, origin)
         return d, "created"
     changed = False
     notes = list(d.review_notes or [])
@@ -185,7 +186,18 @@ def upsert(db: Session, row: dict, origin: str) -> tuple[Drama, str]:
             setattr(d, f, merged)
             changed = True
     d.review_notes = notes
+    if changed:
+        _emit(db, "drama.metadata.updated", d, origin)
     return d, "updated" if changed else "unchanged"
+
+
+def _emit(db: Session, event_type: str, d: Drama, origin: str) -> None:
+    """Qivara Core: a new or changed catalog entry starts the search for its literary source (outbox event)."""
+    from app.services.qcore import events
+
+    events.emit(db, event_type, "drama", d.id, {"drama_id": str(d.id), "title_original": d.title_original,
+                                                "title_en": d.title_en, "title_ru": d.title_ru, "tmdb_id": d.tmdb_id,
+                                                "drama_type": d.drama_type, "origin": origin[:100]})
 
 
 def run_import(db: Session, content: bytes, filename: str | None, actor: Actor, defaults: dict | None = None,

@@ -38,6 +38,19 @@ from app.models.knowledge import (
     MemorySnapshot,
     ReviewItem,
 )
+from app.models.qcore import (  # noqa: E402
+    AdaptationLink,
+    Author,
+    DramaDemandDaily,
+    DramaImportCandidate,
+    ExternalId,
+    MatchingUsage,
+    MetadataCache,
+    RegistryTitle,
+    Work,
+    WorkLocalization,
+    WorkSubscription,
+)
 from app.models.sources import (
     AdapterHeal,
     AdapterTest,
@@ -54,6 +67,8 @@ from app.models.sources import (
 from app.models.translation import ChapterTranslation, ParagraphAlignment, TranslationRevision  # noqa: E402
 
 __all__ = [
+    "AdaptationLink", "Author", "DramaDemandDaily", "DramaImportCandidate", "ExternalId", "MatchingUsage",
+    "MetadataCache", "RegistryTitle", "Work", "WorkLocalization", "WorkSubscription",
     "Drama", "DramaImportJob", "DramaNovelLink", "Episode", "ProviderCheckResult", "ProviderCheckRun",
     "ProviderReport", "UserWatchState", "VideoProvider", "VideoSource",
     "AIProfile", "AIPromptVersion", "BenchmarkResult", "BenchmarkRun",
