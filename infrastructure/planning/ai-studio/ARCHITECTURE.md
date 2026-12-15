@@ -1,172 +1,138 @@
 # Архитектура AI Studio Infrastructure
 
-Версия 0.1 · 2026-12-15 · Статус: проект, требует утверждения (E1)
+Версия 1.1 · 2026-12-15 · Проект требований; стек и размещение уточняются после аудита сервера (I0/I1).
 
 ---
 
-## 1. Контекст
+## 1. Общая схема
 
 ```
-                 Владелец (телефон / ноутбук)
-                    │ HTTPS + MFA (или VPN)        Telegram (уведомления, простые подтверждения)
-                    ▼                                   ▲
- ┌──────────────────────────── Contabo VPS ─────────────┼──────────────────────────┐
- │  Caddy (TLS)                                          │                          │
- │   ├── ICC (PWA + API) ──── Notification Center ───────┘                          │
- │   │     ├ Approval Center   ├ Monitoring Center   ├ Backup Center                │
- │   │     ├ Financial Control ├ Security Center     ├ Project Manager              │
- │   │     └ AI Resource Manager                                                    │
- │   │                                                                              │
- │   ├── AI Gateway / Smart Router  (только API-ключи) ──► OpenAI API, Grok API,     │
- │   │                                                    позже DeepSeek, Qwen, …   │
- │   │                                                                              │
- │   ├── AI Development Hub                                                         │
- │   │     ├ очередь задач, handoff, ревью                                          │
- │   │     ├ user agent-codex  → Codex CLI (вход ChatGPT)   → worktrees             │
- │   │     └ user agent-claude → Claude Code (вход Claude)  → worktrees             │
- │   │                                                                              │
- │   └── Проекты (изолированные compose-стеки): Qivara Factory, Qivara Website, …   │
- │                                                                                  │
- │  Postgres (icc), бэкап-агент, сборщик метрик                                     │
- └──────────────────────────────────────────────────────────────────────────────────┘
-        │ git push/pull                         │ шифрованные бэкапы
-        ▼                                       ▼
-   Git-хостинг (GitHub)                    Внешнее хранилище (S3-совместимое)
+Android (Termius, браузер PWA) ──Tailscale──► Contabo
+                                              │
+  ┌───────────────────────────────────────────┴──────────────────────────────────────┐
+  │ ICC (внутренний HTTPS, только tailnet) → API управления → очередь/worker          │
+  │        │                                   │                                      │
+  │        │                                   ├─► адаптеры проектов (allowlist-операции, без shell) │
+  │        │                                   └─► адаптеры провайдеров → AI Gateway (только API-ключи) │
+  │        └─► Notification Center → Telegram-бот инфраструктуры                      │
+  │                                                                                    │
+  │ Development Hub (файловые контракты на старте):                                   │
+  │   Agent Registry · Task Router · Context Manager · Agent Performance Analytics    │
+  │   официальные CLI: Codex · Claude Code · (Grok Build после теста)                 │
+  │   Git worktrees, ветки task/<id>-<agent>, checkpoint, PR в GitHub                 │
+  │                                                                                    │
+  │ Проекты: Qivara (dev-среда → позже production после отдельной приёмки), …         │
+  │ Бэкап (age, off-server), мониторинг                                               │
+  └────────────────────────────────────────────────────────────────────────────────────┘
+          │ push / PR                               │ шифрованные копии
+          ▼                                         ▼
+        GitHub                                Ноутбук владельца / внешнее хранилище
 ```
 
-Подписочные агенты обращаются к своим провайдерам **напрямую из официальных CLI**; через AI Gateway идут
-только вызовы по API-ключам. Это архитектурная граница, а не настройка.
+Архитектурные границы:
+- Подписочные CLI обращаются к провайдерам **сами**; ICC и Gateway их учётные данные не видят и не проксируют.
+- Gateway — только API-ключи, отдельные учётные данные, отдельный пользователь сервиса.
+- Панель и Telegram не дают произвольного shell: только операции из allowlist с проверкой аргументов.
+- ICC доступна только в tailnet; публичных административных портов нет (D7).
 
 ## 2. Модули
 
-| # | Модуль | Ответственность | Хранит | Этап |
-|---|---|---|---|---|
-| 1 | **AI Development Hub** | Очередь задач разработки, назначение агентам, worktrees, handoff, взаимное ревью, стандарты | `dev_tasks`, `handoffs`, `reviews`, файлы памяти в Git | E2 (CLI), E6+ (в ICC) |
-| 2 | **AI Resource Manager** | Реестр ресурсов (подписки, API, будущие провайдеры), их статус, лимиты, доступность | `ai_resources`, `limit_events` | E2 (ручной реестр), E10 |
-| 3 | **AI Gateway и Smart Router** | Единая точка API-вызовов: ключи, маршрутизация по классу задачи, бюджет до вызова, ledger, kill-switch | `routes`, `usage_ledger` | E11 (после E4) |
-| 4 | **Financial Control** | Подписки как фиксированные расходы, API-бюджеты, пороги, прогноз, отчёты | `budgets`, `fixed_costs`, `usage_ledger` | E10 |
-| 5 | **Project Manager** | Реестр проектов, окружения, репозитории, владельцы, память, статус этапов | `projects`, `environments`, `stages` | E2 (файлы), E13 |
-| 6 | **Security Center** | Состояние защиты: SSH, firewall, обновления, секреты, сроки ключей, аудит | `security_checks`, `audit_log` | E12 |
-| 7 | **Backup Center** | Расписания, результаты, проверка восстановления, внешнее хранилище | `backup_runs`, `restore_tests` | E3 (скрипты), E8 |
-| 8 | **Monitoring Center** | Ресурсы сервера, сервисы, healthchecks, логи, сроки сертификатов | `metrics`, `checks` | E9 |
-| 9 | **Notification Center** | Единые уведомления: уровни, дедупликация, тихие часы, каналы (Telegram, Web Push) | `notifications` | E6 |
-| 10 | **Approval Center** | Типизированные запросы на согласование, решения, сроки, аудит, повторная аутентификация | `approvals` | E7 |
+| # | Модуль | Ответственность | Версия появления |
+|---|---|---|---|
+| 1 | **Development Hub** | Контракты задач, worktrees, checkpoint, review, PR | I1 (файлы) → I6 (ICC) |
+| 1a | **Agent Registry** | Реестр агентов: CLI, версия, пользователь, способ входа, статус, возможности, ограничения | I1 (файл) |
+| 1b | **Task Router** | Выбор исполнителя: совместимость → доступность → качество → лимиты → стоимость → срочность; без платного fallback | I1 (ручной) → I6 |
+| 1c | **Context Manager** | Сборка контекста задачи из памяти проекта; checkpoint/handover; фильтр секретов | I1 (шаблоны) → I6 |
+| 1d | **Agent Performance Analytics** | Метрики по D11, отчёты по агентам/категориям | I1 (сбор в файлы) → I6 (отчёты) |
+| 2 | **Project Manager** | Реестр проектов, сред, репозиториев, фаз | I1 (файл) → I7 |
+| 3 | **AI Resource Manager** | Реестр ресурсов и лимитов с источником и достоверностью | I1 (файл) → I5 |
+| 4 | **AI Gateway / Router** | Платные API-вызовы: ключи, маршруты, резерв бюджета, учёт | I5 (после аудита Qivara) |
+| 5 | **Financial Control** | Бюджеты, UsageEvent, сверка, пороги | I5 |
+| 6 | **Monitoring Center** | CPU/RAM/диск, сервисы, возраст данных, stale-индикатор | I4 |
+| 7 | **Backup Center** | Статус age-бэкапов, скачивание, тест восстановления | I4 (чтение) |
+| 8 | **Security Center** | Проверки доступа, ключей, обновлений; результаты аудитов | I4 (чтение) → далее |
+| 9 | **Notification Center** | Уровни, дедупликация, cooldown, ежедневная сводка; Telegram-бот инфраструктуры | I4 |
+| 10 | **Approval Center** | Типизированные согласования с коротким сроком; повторное подтверждение критичных действий | I6 (до этого — согласование в чате/PR) |
 
-### Связи модулей
+### 2.1 Agent Registry
 
-- Любой модуль, которому нужно действие с риском, создаёт запрос в **Approval Center**; исполняет действие
-  только после статуса `approved` и только в рамках одобренных параметров.
-- Любой модуль публикует события в **Notification Center**; модули сами в Telegram не пишут.
-- **AI Gateway** перед вызовом спрашивает **Financial Control** (резерв), после вызова — фиксирует факт.
-- **Development Hub** перед назначением задачи спрашивает **Resource Manager** о доступности агента (лимиты).
-- **Project Manager** — справочник для всех: проект, окружение, ответственный, бюджетная область.
-
-## 3. Размещение на сервере (предложение)
-
-```
-/opt/infrastructure/
-  planning/ai-studio/          этот пакет
-  icc/                         код ICC (Git), compose-стек ICC
-  gateway/                     AI Gateway (после E4/E11)
-  standards/                   общие стандарты разработки (AGENTS.base.md, шаблоны)
-  bin/                         служебные скрипты (studio-task, studio-worktree, …)
-/etc/infrastructure/
-  secrets/                     секреты сервисов (root:infra 0640/0600), не в Git
-/srv/projects/<project>/
-  repo/                        основной клон (bare или рабочий), ветка main только для чтения агентам
-  deploy/                      продакшн-развёртывание (compose, .env) — недоступно агентам
-/srv/workspaces/
-  codex/<project>/<task-id>/   git worktree задач Codex
-  claude/<project>/<task-id>/  git worktree задач Claude Code
-/srv/memory/<project>/         зеркало/кэш памяти проекта для ICC (источник истины — Git)
-/var/backups/infrastructure/   локальные копии бэкапов до отправки во внешнее хранилище
+```yaml
+# registry/agents.yaml (I1, файл в репозитории инфраструктуры)
+- id: codex
+  cli: codex
+  cli_version: null            # заполняется на I1
+  os_user: dev                 # временно (ADR-07); целевое — см. SECURITY §3
+  auth_mode: chatgpt           # подтверждено preflight
+  subscription: chatgpt-plus
+  capabilities: [code, tests, refactor, review]
+  status: available            # available | limited | auth_required | disabled
+  limit: {remaining: null, reset_at: null, observed_at: null, source: null, confidence: unknown}
+  constraints: {max_active_tasks: 1, max_runtime_min: 120}
+- id: claude
+  cli: claude
+  auth_mode: claude.ai
+  subscription: claude-<тариф уточнить>
+  ...
+- id: grok
+  cli: grok
+  status: disabled             # до теста AI_INTEGRATION_MATRIX §6 T9
 ```
 
-### Учётные записи Linux
+### 2.2 Task Router (правила)
 
-| Пользователь | Назначение | Доступ |
-|---|---|---|
-| `owner` (админ) | Владелец, sudo | Всё, по SSH-ключу |
-| `agent-codex` | Codex CLI | Только `/srv/workspaces/codex`, чтение `/opt/infrastructure/standards`, git-доступ к репозиториям проектов |
-| `agent-claude` | Claude Code | Только `/srv/workspaces/claude`, то же |
-| `icc` | Сервис ICC | Своя БД, чтение статусов, очередь; без shell |
-| `deploy-<project>` | Развёртывание проекта | `/srv/projects/<project>/deploy`, docker-группа по необходимости |
+1. Отфильтровать агентов: совместимость с задачей, `status = available`, нет активной задачи (D4), preflight пройден.
+2. Ранжировать: качество по категории (из Analytics, когда данных достаточно), остаток лимита (с учётом
+   `confidence`), срочность. Проценты разных тарифов **не сравниваются как одинаковый объём работы**.
+3. Нет доступных → `blocked: waiting_limit` + уведомление. **Никакого платного fallback.**
+4. Передача задачи другому агенту — только по checkpoint, при разрешении в контракте задачи.
+5. Зависимые фазы Qivara — строго последовательно; параллельно только независимые задачи.
 
-Агенты **не входят** в группу `docker` и `sudo`, не видят `/etc/infrastructure/secrets` и `deploy/`.
-Подписочные учётные данные каждого агента лежат только в его домашнем каталоге, созданы его собственным CLI.
+### 2.3 Context Manager
 
-## 4. Единая память проектов
+- Источник истины — файлы памяти проекта в Git (DEVELOPMENT_HUB §2).
+- Собирает «пакет задачи»: контракт, разрешённые пути, ссылки на ARCHITECTURE/DECISIONS/PROJECT_STATUS,
+  последний checkpoint. Не включает секреты, `.env`, дампы данных.
+- Внешние документы и вывод моделей помечаются как недоверенные данные.
 
-Источник истины — файлы в репозитории проекта (версионируются, ревьюятся, доступны обоим агентам):
+### 2.4 Agent Performance Analytics
 
-```
-<repo>/
-  AGENTS.md                    стандарты проекта (читает Codex; канонический файл)
-  CLAUDE.md                    короткий файл: импорт @AGENTS.md + особенности Claude Code
-  docs/memory/
-    PROJECT.md                 назначение, архитектура в 1 странице, глоссарий
-    DECISIONS.md               журнал решений (ADR), ссылки на подробные ADR
-    STATUS.md                  текущий этап, что сделано, что в работе
-    HANDOFF/<task-id>.md       передача контекста между агентами и сессиями
-    RISKS.md                   известные риски и ограничения
-```
+Метрики (D11) записываются в `Run`/`TaskOutcome`: категория и сложность задачи, агент и модель, длительность,
+использование лимитов (если источник есть; иначе `unknown`), фактические API-расходы, результаты тестов, число
+итераций исправлений, вердикт независимого ревью, итог приёмки. Отчёты — только для сравнения внутри одинаковых
+категорий; малые выборки помечаются.
 
-ICC индексирует эти файлы (только чтение) для отображения на телефоне и поиска. Запись в память — только
-через коммиты в ветке задачи с ревью, как любой код. Межпроектная память (общие стандарты, уроки) — в
-`/opt/infrastructure/standards/` (отдельный репозиторий).
+## 3. Модель данных (черновик)
 
-## 5. Технологии (предложение, утверждается в E1)
+Идентификаторы стабильные, время в UTC, отображение Europe/Nicosia.
 
-Выбор ориентирован на повторное использование уже проверенного стека Qivara:
+| Сущность | Поля |
+|---|---|
+| `Project` | id, name, repo, owner, environments[], status, current_phase |
+| `Agent` | id, cli, cli_version, os_user, auth_mode, subscription, capabilities, status, constraints |
+| `Task` | id, project, phase, goal, constraints, dependencies, allowed_paths, acceptance, category, complexity, agent, reviewer, budget, base_commit, branch, status |
+| `Run` | id, task, agent, provider, model, auth_mode, started_at, finished_at, exit_code, head_commit, preflight_result |
+| `Checkpoint` | id, task, run, base_commit, head_commit, branch, changed_files, tests, unfinished, known_errors, next_step |
+| `Review` | id, task, reviewer, verdict, findings, commit |
+| `TaskOutcome` | task, iterations, tests_passed, review_verdict, acceptance_result, duration |
+| `LimitObservation` | agent, remaining (nullable), reset_at (nullable), observed_at, source, confidence |
+| `UsageEvent` | run, project, task, provider, model, input/output/cached tokens, tool_fees, retries, currency, tariff_version, estimated_cost, confirmed_cost, source, confidence, timestamp, idempotency_key |
+| `Budget`, `Reservation` | см. COST_CONTROL |
+| `Approval` | id, action, scope, params, requested_by, status, expires_at, decided_by |
+| `Incident`, `BackupRecord`, `AuditEvent` | — |
 
-| Слой | Выбор | Почему |
-|---|---|---|
-| ICC backend | Python 3.12, FastAPI, SQLAlchemy 2, Alembic | Тот же стек, что Qivara; можно переиспользовать auth/RBAC/MFA/audit/notify |
-| ICC frontend | Next.js, PWA (manifest + service worker), RU/EN | Тот же стек, мобильная установка без магазинов приложений |
-| БД | PostgreSQL 16 (отдельная БД `icc`) | Одна СУБД на сервере, разные базы и пользователи на проект |
-| Очередь задач Dev Hub | Таблица Postgres (E6+), на E2 — файлы + CLI | Без новых компонентов на старте |
-| Обратный прокси | Caddy | Уже используется в Qivara |
-| Контейнеры | Docker Compose, отдельный стек на проект | Изоляция сетей и ресурсов |
-| Бэкапы | restic (файлы) + pg_dump (БД) → S3-совместимое хранилище | Шифрование, дедупликация, проверка |
-| Мониторинг | Встроенные проверки ICC + node-exporter-подобный сборщик (выбор в E9) | Минимум компонентов на одном VPS |
-| Уведомления | Telegram Bot API + Web Push | Telegram уже есть в Qivara |
+Статусы задачи: `queued`, `ready`, `running`, `blocked`, `review`, `accepted`, `failed`, `cancelled`.
 
-## 6. Потоки
+## 4. Реализация (порядок)
 
-### 6.1 Задача разработки
-`Владелец создаёт задачу (телефон)` → `Dev Hub: проверка лимитов в Resource Manager` → `назначение агенту` →
-`создание worktree и ветки` → `агент работает, пишет HANDOFF` → `тесты` → `ревью другим агентом` →
-`исправления` → `запрос на merge в Approval Center` → `владелец одобряет` → `merge` → (деплой — отдельное согласование).
+1. **Файловые контракты и ручное управление** (I1–I3): YAML/Markdown в репозитории инфраструктуры и в
+   репозиториях проектов; скрипты-обёртки с preflight.
+2. **Внутренний web/API + постоянная БД** (I4–I6): стек выбирается после аудита существующих сервисов сервера.
+   Новую СУБД или Docker не ставить без необходимости. Кандидат для переиспользования — компоненты Qivara
+   (FastAPI, auth/RBAC/MFA, audit, notifications, job engine) — **только после аудита I2-A/I5**.
+3. Очередь: идемпотентность, блокировки, таймауты, ограниченные повторы.
 
-### 6.2 Платный API-вызов проекта
-`Проект → AI Gateway (ключ проекта)` → `kill-switch?` → `маршрут по классу задачи` → `оценка стоимости` →
-`резерв в Financial Control (все применимые бюджеты)` → `вызов провайдера` → `фиксация факта в ledger` →
-`пороги → Notification Center`. При отказе бюджета — задача ставится на паузу, не падает.
+## 5. Связь с Qivara
 
-### 6.3 Исчерпание лимита подписки
-`CLI сообщает о лимите / агент фиксирует` → `Resource Manager: агент = limited до времени X` →
-`Dev Hub: задачи ждут или переходят к другому агенту, если он доступен` → `уведомление`.
-**Перехода на API нет.** Вариант «выполнить через API» возможен только как отдельный запрос в Approval Center
-с оценкой стоимости.
-
-## 7. Модель данных ICC (черновик)
-
-- `projects(id, slug, name, repo_url, status, owner, budget_scope)`
-- `environments(id, project_id, kind[dev|staging|prod], url, deploy_path)`
-- `ai_resources(id, kind[subscription|api], provider, plan, auth_method, status, limits_note, monthly_cost)`
-- `limit_events(id, resource_id, agent, kind[reached|reset|warning], reset_at, source[cli|manual], created_at)`
-- `dev_tasks(id, project_id, title, spec, priority, state, assignee, reviewer, branch, worktree, created_by, …)`
-- `handoffs(id, task_id, from_agent, to_agent, file_path, commit, created_at)`
-- `reviews(id, task_id, reviewer, verdict[approve|changes], findings_path, commit)`
-- `approvals(id, type, payload_json, risk, requested_by, status, decided_by, decided_at, expires_at, reauth)`
-- `budgets`, `usage_ledger`, `fixed_costs` — по итогам аудита E4 (не дублировать Qivara)
-- `notifications(id, severity, category, title, body, dedup_key, channel_state)`
-- `backup_runs`, `restore_tests`, `checks`, `security_checks`, `audit_log`
-
-## 8. Нефункциональные требования
-
-- Доступность ICC: не ниже доступности сервера; падение ICC не останавливает проекты.
-- Падение AI Gateway: проекты получают ошибку и ставят задачи на паузу (fail-closed, не fail-open в обход учёта).
-- Все мутирующие действия — в audit log с автором и причиной.
-- Все времена — UTC в хранении, часовой пояс владельца в интерфейсе (настраивается).
-- Секреты никогда не выводятся в UI, логи, уведомления, HANDOFF и промпты агентов.
+Qivara — первый подключаемый продукт, отдельный репозиторий. В Qivara уже есть AI-слой (провайдеры, каталог,
+маршруты, профили, бюджеты, ledger, kill-switch, Benchmark Lab, уведомления). Он **не меняется и не переносится**
+до аудита (D8). Платформа на I1–I4 к нему не подключается.

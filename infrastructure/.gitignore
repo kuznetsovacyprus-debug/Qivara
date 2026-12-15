@@ -1,0 +1,14 @@
+# Secrets and local state must never be committed
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.age
+auth.json
+**/.codex/
+**/.claude/
+**/.grok/
+secrets/
+*.dump
+*.sql
