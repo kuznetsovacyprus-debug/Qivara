@@ -96,7 +96,7 @@ from app.models.sources import (
     SourceRevision,
 )
 from app.models.translation import ChapterTranslation, ParagraphAlignment, TranslationRevision  # noqa: E402
-from app.models.translation_engine import AIModelCapability, TranslationChunk, TranslationJob  # noqa: E402
+from app.models.translation_engine import AIModelCapability, TranslationCall, TranslationChunk, TranslationJob  # noqa: E402
 
 __all__ = [
     "AICircuit", "AIEvent", "AIModelFamily", "AIModelPrice", "AIResponseCache",
@@ -109,7 +109,8 @@ __all__ = [
     "BatchOperation", "Collection", "CollectionItem", "InboundEvent", "ClusterAnalyticsDaily", "ClusterMember", "ContentCluster", "PremierePlan", "SignalObservation",
     "AIProfile", "AIPromptVersion", "BenchmarkResult", "BenchmarkRun",
     "ChapterTranslation", "ParagraphAlignment", "TranslationRevision",
-    "AIModelCapability", "TranslationChunk", "TranslationJob",
+    "AIModelCapability", "TranslationCall",
+    "TranslationChunk", "TranslationJob",
     "AnalysisRun", "Entity", "EntityAlias", "EntityLocalization", "EntityMention", "Fact", "KnowledgeState",
     "MemorySnapshot", "ReviewItem",
     "DiscoveryCandidate", "DiscoveryScore", "DramaAdaptation", "TranslationObservation",

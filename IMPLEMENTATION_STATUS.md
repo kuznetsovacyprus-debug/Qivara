@@ -790,6 +790,38 @@ judges, genre ratings and per-language/genre production profiles. Owner change o
   `GET .../jobs/{id}`, `POST .../jobs/{id}/run` (Celery job `translation.engine_job`), `POST .../jobs/{id}/save-draft`.
 - Tests: tests/test_translation_engine.py (18). Full suite 292 passed, 1 skipped (same file-dependent test);
   ruff clean; alembic 0021 up / down / up and `alembic check` clean. Frontend unchanged.
+- Final stage 2 checks (owner, 2026-12-16 10:05 UTC), all on mock endpoints, tests `test_1..test_11` in
+  tests/test_translation_engine.py:
+  1. worker dies after the provider answer, before the checkpoint: the answer is in the call journal
+     (`translation_calls`, own transaction) and is replayed on resume; one ledger row per chunk, not two (checked with
+     the response cache off).
+  2. double delivery / two workers: a job lease (`lease_owner`, `lease_until`, atomic claim); the second worker gets
+     `busy` and pays nothing; an expired lease is taken over; a checkpoint is written only while the lease is ours and
+     a chunk finished by someone else is not overwritten; "run" twice creates one queue job.
+  3. ledger + checkpoint idempotency: re-running a finished job is a no-op; every paid ledger row carries the
+     router's idempotency key. NOT exactly-once billing: if a worker dies inside the provider call, the router keeps
+     the row `reserved`/`unknown` and the duplicate guard refuses a resend until a person settles it; a provider
+     without idempotency keys may still bill an interrupted request.
+  4. bounded work: split depth <= 4, requests per chunk <= 8 + 4 per segment (every request counted); beyond that
+     segments go to review (`call_limit`, `context_overflow`, `truncated`).
+  5. unverified context window / output limit -> conservative 4096 / 1024, recorded as `limits_basis`.
+  6. RU and EN: separate jobs, terminology, context, chunks, journal and results; a held RU job does not touch EN;
+     no Russian text in EN requests.
+  7. Identity Lock: every split part and every fallback model gets the approved names present in it; after assembly
+     names are checked again on whole segments (`stage: assembled`); the lock is snapshotted on the job.
+  8. budgets: the router reserves before every request, retries, splits and fallbacks included; a refusal holds the
+     job, no fallback goes out; optional job cost cap `max_cost` checked before each request.
+  9. spoiler boundary: chapter context comes from `knowledge_at(chapter sequence)`; test checks that later facts and
+     later entities are absent.
+  10. a job with missing segments cannot be saved at all; a job with blocking findings is saved only as an
+     `invalid` draft; a `completed` job with blocking findings is refused as inconsistent.
+  11. `jobs.verify()` (also in job detail API): config, source, terminology, context and Identity Lock hashes,
+     glossary version, knowledge revision, models with template set and limits basis.
+  Full suite 303 passed, 1 skipped; ruff clean; alembic up / down / up + check clean.
+- Where the engine is connected (owner asked that this is not lost): admin pages for capabilities and engine jobs
+  are part of stage 3 (Translation Lab UI); connecting the engine to the automatic chapter pipeline is a separate
+  stage 6 "Production integration", only after the real benchmark (stage 5) and the owner's approval of the chosen
+  profiles. Recorded in docs/TRANSLATION_ROADMAP.md.
 - Known limits: terminology + context in one Hy-MT prompt is not an official template, so off by default; delimiter
   /formatted modes not used yet (structure kept by paragraph splitting); OpenRouter accepts only temperature for
   Hy-MT; self-hosted endpoints with no API key and GPU-hour costs come in stage 4; output ratios are estimates to be

@@ -14,20 +14,37 @@ translation:
 - MT answer whose paragraphs do not match the segments: retried segment by segment;
 - segments failing the checks: retried alone once, then the next model of the job (fallback);
 - segments still failing stay in the output with their findings (status review_required): nothing is dropped.
+
+Safety (final stage 2 check, 2026-12-16):
+- single runner: a worker claims the job with a lease; a second delivery or a second worker finds it claimed and
+  does nothing; the checkpoint is written only while the lease is still ours, and a chunk already done is skipped;
+- call journal (translation_calls): every provider answer is stored in its own transaction right after it arrives,
+  so a worker dying before the checkpoint replays it on resume instead of paying again. This does not make billing
+  exactly-once: if the worker dies inside the provider call itself, the router leaves the ledger row reserved or
+  unknown and the duplicate guard refuses to resend it until a person settles it; providers without idempotency
+  keys can still bill an interrupted request;
+- bounded work: split depth and calls per chunk are limited; past the limit segments go to review;
+- unverified context window / output limit: conservative values are used (SAFE_CONTEXT / SAFE_OUTPUT);
+- every request, including retries, splits and fallbacks, is reserved against the budgets by the router first, and
+  an optional job cost cap (limits.max_cost) is checked before each call;
+- the Character Identity Lock is checked again on whole segments after assembly (a split may cut a name apart).
 """
 import hashlib
 import json
 import time
+import uuid
+from datetime import timedelta
 
-from sqlalchemy import select
+from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
 from app.core.db import session_scope
 from app.core.errors import AIHeld, BudgetExceeded, ProviderError, ValidationFailed
 from app.models import AIModel, AIProvider
 from app.models.base import utcnow
-from app.models.translation_engine import TranslationChunk, TranslationJob
+from app.models.translation_engine import TranslationCall, TranslationChunk, TranslationJob
 from app.services.ai import families
+from app.services.ai.base import AIResponse
 from app.services.ai.pricing import estimate_tokens
 from app.services.translation.engine import capabilities, domain, quality
 from app.services.translation.engine.adapters import ADAPTER_VERSION, ADAPTERS
@@ -41,6 +58,10 @@ from app.services.translation.engine.segments import (
 )
 
 MAX_SPLIT_DEPTH = 4
+CALLS_PER_SEGMENT, CALLS_BASE = 4, 8  # per chunk: base + per segment, every request counted (failed ones too)
+SAFE_CONTEXT, SAFE_OUTPUT = 4096, 1024  # used when the context window / output limit of an endpoint is unverified
+LEASE_SECONDS = 900
+NAME_CODES = ("name_mismatch",)
 TRUNCATED = ("length", "max_tokens", "max_output_tokens")
 
 
@@ -53,14 +74,22 @@ def model_entry(db: Session, m: AIModel, profile: domain.DomainProfile, target_l
     caps = capabilities.resolve(db, m)
     mt = families.is_mt(m)
     spec = families.match_spec(m.model_name, m.display_name) if mt else None
-    ctx = int(capabilities.value(caps, "context_window", m.context_window or 8192))
-    mo = int(capabilities.value(caps, "max_output_tokens", m.max_output_tokens or 4096))
+    ctx = capabilities.value(caps, "context_window", m.context_window)
+    mo = capabilities.value(caps, "max_output_tokens", m.max_output_tokens)
+    basis = {}
+    for key, v in (("context_window", ctx), ("max_output_tokens", mo)):
+        if caps[key]["status"] == "unverified" or not v:
+            basis[key] = "conservative"  # never trust an unchecked limit: a smaller one only costs more requests
+        else:
+            basis[key] = caps[key]["status"]
+    ctx = int(ctx) if basis["context_window"] != "conservative" else min(int(ctx or SAFE_CONTEXT), SAFE_CONTEXT)
+    mo = int(mo) if basis["max_output_tokens"] != "conservative" else min(int(mo or SAFE_OUTPUT), SAFE_OUTPUT)
     if mt and not m.prompt_template_set:
         raise ValidationFailed(f"{m.model_name}: MACHINE_TRANSLATION model without a prompt template set")
     return {"model_id": str(m.id), "model_name": m.model_name, "provider": p.name, "endpoint": p.base_url,
             "provider_kind": p.kind, "model_type": m.model_type, "adapter": "machine_translation" if mt else "general_llm",
             "template_set": m.prompt_template_set if mt else None, "spec_key": m.spec_key,
-            "context_window": ctx, "max_output_tokens": mo,
+            "context_window": ctx, "max_output_tokens": mo, "limits_basis": basis,
             "capability_status": {k: caps[k]["status"] for k in ("context_window", "max_output_tokens", "sampling_params")},
             "sampling_params": capabilities.value(caps, "sampling_params"),
             "recommended_params": (spec or {}).get("recommended_params") or {},
@@ -72,7 +101,8 @@ def create_job(db: Session, *, segments: list[dict], target_lang: str, model_ids
                domain_name: str = "literary", terminology: list | None = None, context: dict | None = None,
                purpose: str = "test", ref_type: str | None = None, ref_id: str | None = None, novel_id=None,
                chapter_id=None, source_revision: int | None = None, mode_policy: dict | None = None,
-               params: dict | None = None, reasoning: str = "off", created_by: str | None = None) -> TranslationJob:
+               params: dict | None = None, reasoning: str = "off", created_by: str | None = None,
+               identity_lock: list | None = None, max_cost: float | None = None) -> TranslationJob:
     if target_lang not in ("ru", "en"):
         raise ValidationFailed("target language must be ru or en (direct, independent CN -> RU and CN -> EN)")
     if source_lang != "zh":
@@ -92,6 +122,10 @@ def create_job(db: Session, *, segments: list[dict], target_lang: str, model_ids
     if not any(s.text.strip() for s in segs):
         raise ValidationFailed("nothing to translate")
     terms = [t for t in (terminology or []) if t.get("source") and t.get("target")]
+    lock = [{k: m.get(k) for k in ("block_id", "surface", "name", "entity_id", "variants", "declension")}
+            for m in (identity_lock or []) if m.get("block_id") and m.get("surface")]
+    if lock:
+        lock = json.loads(json.dumps(lock, default=str))
     policy = {"max_terms": profile.max_terms, "use_terminology": True, "use_context": True,
               "compose_terminology_context": False, **(mode_policy or {})}
     top_terms = sorted(terms, key=lambda t: -len(t["source"]))[:policy["max_terms"]]
@@ -110,13 +144,18 @@ def create_job(db: Session, *, segments: list[dict], target_lang: str, model_ids
                          "context_window": budget.context_window, "max_output_tokens": budget.max_output_tokens},
               "previous_segments_as_context": profile.previous_segments_as_context,
               "max_context_tokens": profile.max_context_tokens,
-              "terminology_sha256": _sha(terms), "context_sha256": _sha(context or {})}
+              "terminology_sha256": _sha(terms), "context_sha256": _sha(context or {}),
+              "identity_lock_sha256": _sha(lock),
+              "glossary_version": (context or {}).get("glossary_version"),
+              "knowledge_revision": (context or {}).get("knowledge_revision"),
+              "limits": {"max_split_depth": MAX_SPLIT_DEPTH, "calls_per_segment": CALLS_PER_SEGMENT,
+                         "calls_base": CALLS_BASE, "max_cost": max_cost}}
     job = TranslationJob(status="pending", domain=profile.name, source_lang=source_lang, target_lang=target_lang,
                          ref_type=ref_type, ref_id=ref_id, novel_id=novel_id, chapter_id=chapter_id,
                          source_revision=source_revision, source_sha256=_sha([s.as_dict() for s in segs]),
                          segments=[s.as_dict() for s in segs], config=config, config_sha256=_sha(config),
                          terminology=terms, context=context or {}, purpose=purpose, output={}, findings=[],
-                         created_by=created_by)
+                         created_by=created_by, identity_lock=lock)
     db.add(job)
     db.flush()
     for c in chunks:
@@ -132,8 +171,17 @@ def create_job(db: Session, *, segments: list[dict], target_lang: str, model_ids
 class _Run:
     """State of one chunk while it is being translated (several requests, splits, fallbacks)."""
 
-    def __init__(self, job: TranslationJob, all_segments: list[Segment], mentions: list[dict]):
+    def __init__(self, job: TranslationJob, all_segments: list[Segment], mentions: list[dict], chunk_seq: int = 0,
+                 n_segments: int = 1):
         self.job, self.cfg = job, job.config
+        self.chunk_seq = chunk_seq
+        lim = self.cfg.get("limits") or {}
+        self.max_depth = lim.get("max_split_depth", MAX_SPLIT_DEPTH)
+        self.max_calls = lim.get("calls_base", CALLS_BASE) + lim.get("calls_per_segment", CALLS_PER_SEGMENT) * n_segments
+        self.max_cost = lim.get("max_cost")
+        self.cost_before = float(job.cost or 0)
+        self.requests = 0  # every request of this chunk, failed ones too
+        self.replayed = 0
         self.by_id = {s.id: s for s in all_segments}
         self.order = [s.id for s in all_segments]
         self.mentions = mentions
@@ -174,10 +222,30 @@ class _Run:
         cr.request.novel_id, cr.request.chapter_id = self.job.novel_id, self.job.chapter_id
         cr.request.use_cache = use_cache
         t0 = time.monotonic()
+        req_sha = hashlib.sha256(cr.rendered.encode()).hexdigest()
         att = {"model": entry["model_name"], "provider": entry["provider"], "mode": cr.mode,
                "segments": [s.id for s in segs], "max_output_tokens": max_out, "params_sent": cr.params_sent,
-               "params_dropped": cr.params_dropped, "request_sha256": hashlib.sha256(cr.rendered.encode()).hexdigest(),
-               "at": utcnow().isoformat()}
+               "params_dropped": cr.params_dropped, "request_sha256": req_sha, "at": utcnow().isoformat()}
+        call_key = hashlib.sha256(f"{self.job.id}|{entry['model_id']}|{req_sha}|{max_out}|"
+                                  f"{'cached' if use_cache else 'fresh'}".encode()).hexdigest()
+        with session_scope() as db:  # answered before (worker died before the checkpoint): replay, pay nothing
+            done = db.scalar(select(TranslationCall).where(TranslationCall.call_key == call_key))
+            if done is not None:
+                self.replayed += 1
+                att.update(replayed=True, ledger_id=str(done.ledger_id) if done.ledger_id else None,
+                           stop_reason=done.stop_reason, input_tokens=0, output_tokens=0, cost=0.0)
+                self.attempts.append(att)
+                return (AIResponse(text=done.text, input_tokens=0, output_tokens=0, model_name=done.model_name,
+                                   provider_name=entry["provider"], stop_reason=done.stop_reason, cost=0.0,
+                                   ledger_id=done.ledger_id, from_cache=True, is_mock=done.is_mock), att, cr)
+        self.requests += 1
+        if self.max_cost is not None:  # job cap, before every request (retries, splits and fallbacks included)
+            est = (est_in * entry["price_in"] + max_out * entry["price_out"]) / 1_000_000
+            if self.cost_before + self.cost + est > float(self.max_cost):
+                att["error"] = "held: job cost cap"
+                self.attempts.append(att)
+                raise BudgetExceeded(f"job cost cap {self.max_cost} would be exceeded: spent "
+                                     f"{self.cost_before + self.cost:.6f} + estimate {est:.6f}")
         try:
             resp = router.complete_with_model(entry["model_id"], cr.request, purpose=self.job.purpose)
         except (AIHeld, BudgetExceeded):
@@ -197,6 +265,13 @@ class _Run:
                    input_tokens=resp.input_tokens, output_tokens=resp.output_tokens, cost=float(resp.cost or 0),
                    is_mock=resp.is_mock, from_cache=resp.from_cache, model_reported=resp.model_name)
         self.attempts.append(att)
+        with session_scope() as db:  # journal first, in its own transaction: survives a crash before the checkpoint
+            if db.scalar(select(TranslationCall.id).where(TranslationCall.call_key == call_key)) is None:
+                db.add(TranslationCall(job_id=self.job.id, chunk_seq=self.chunk_seq, call_key=call_key,
+                                       model_name=entry["model_name"], request_sha256=req_sha, text=resp.text or "",
+                                       stop_reason=(resp.stop_reason or "")[:40] or None, ledger_id=resp.ledger_id,
+                                       input_tokens=resp.input_tokens or 0, output_tokens=resp.output_tokens or 0,
+                                       cost=float(resp.cost or 0), is_mock=bool(resp.is_mock), created_at=utcnow()))
         return resp, att, cr
 
     def check(self, segs: list[Segment], out: dict) -> list[dict]:
@@ -207,18 +282,22 @@ class _Run:
 
     def translate(self, entry: dict, segs: list[Segment], depth: int = 0, use_cache: bool = True) -> tuple[dict, list]:
         """-> (results by segment id, findings). Splits on overflow / truncation / structure mismatch."""
+        if self.requests >= self.max_calls:
+            return {}, [{"block_id": s.id, "code": "call_limit", "limit": self.max_calls} for s in segs]
         resp, att, cr = self.call(entry, segs, use_cache)
         if resp is None:
-            if att.get("error_type") == "context_overflow" and depth < MAX_SPLIT_DEPTH:
-                return self.split(entry, segs, depth, "context_overflow")
+            if att.get("error_type") == "context_overflow":
+                if depth < self.max_depth:
+                    return self.split(entry, segs, depth, "context_overflow")
+                return {}, [{"block_id": s.id, "code": "context_overflow", "depth": depth} for s in segs]
             return {}, [{"block_id": s.id, "code": "provider_error", "error": att.get("error")} for s in segs]
         if (resp.stop_reason or "").lower() in TRUNCATED:
             att["truncated"] = True
-            if depth < MAX_SPLIT_DEPTH:
+            if depth < self.max_depth:
                 return self.split(entry, segs, depth, "truncated")
-            return {}, [{"block_id": s.id, "code": "truncated"} for s in segs]
+            return {}, [{"block_id": s.id, "code": "truncated", "depth": depth} for s in segs]
         out, pf = ADAPTERS[entry["adapter"]].parse(self.job_view(entry), segs, resp.text, cr)
-        if any(f["code"] == "structure_mismatch" for f in pf) and len(segs) > 1:
+        if any(f["code"] == "structure_mismatch" for f in pf) and len(segs) > 1 and depth < self.max_depth:
             att["structure_mismatch"] = pf[0]
             res, fnd = {}, []
             for s in segs:  # ids are never guessed: one request per segment
@@ -241,7 +320,7 @@ class _Run:
             parts = [[x] for x in sub]
         res, fnd = {}, []
         for p in parts:
-            r, f = self.translate(entry, p, depth + 1)
+            r, f = self.translate(entry, p, depth + 1)  # every part gets its own relevant terms
             res.update(r)
             fnd += f
         return res, fnd
@@ -315,44 +394,87 @@ def _translate_chunk(run: _Run, ch: TranslationChunk) -> None:
     ch.mode = ",".join(modes)[:30] or None
 
 
-def run_job(job_id, mentions: list | None = None) -> dict:
+def _claim(job_id, me: str, seconds: int) -> bool:
+    """Atomic: take the job if nobody holds a live lease on it (or we already do)."""
+    with session_scope() as db:
+        now = utcnow()
+        got = db.execute(update(TranslationJob).where(
+            TranslationJob.id == job_id,
+            or_(TranslationJob.lease_owner.is_(None), TranslationJob.lease_until < now, TranslationJob.lease_owner == me))
+            .values(lease_owner=me, lease_until=now + timedelta(seconds=seconds)).returning(TranslationJob.id)).first()
+        return got is not None
+
+
+def _release(job_id, me: str) -> None:
+    with session_scope() as db:
+        db.execute(update(TranslationJob).where(TranslationJob.id == job_id, TranslationJob.lease_owner == me)
+                   .values(lease_owner=None, lease_until=None))
+
+
+def run_job(job_id, mentions: list | None = None, worker: str | None = None, lease_seconds: int = LEASE_SECONDS) -> dict:
     """Translate pending chunks in order; commit after each (checkpoint). AIHeld / BudgetExceeded leave the job
-    'held' with finished chunks kept and are re-raised so the job queue retries later."""
+    'held' with finished chunks kept and are re-raised so the job queue retries later. A job claimed by another
+    live worker is left alone ({"status": "busy"})."""
+    me = worker or uuid.uuid4().hex
     with session_scope() as db:
         job = db.get(TranslationJob, job_id)
         if job is None:
             raise ValidationFailed("translation job not found")
         if job.status in ("completed", "cancelled"):
             return summary(job)
-        job.status, job.started_at, job.reason = "running", job.started_at or utcnow(), None
-        seq_ids = [c.id for c in db.scalars(select(TranslationChunk).where(
-            TranslationChunk.job_id == job.id, TranslationChunk.status != "done").order_by(TranslationChunk.seq)).all()]
-    for cid in seq_ids:
+    if not _claim(job_id, me, lease_seconds):
+        return {"job_id": str(job_id), "status": "busy", "reason": "claimed by another worker"}
+    try:
         with session_scope() as db:
             job = db.get(TranslationJob, job_id)
-            ch = db.get(TranslationChunk, cid)
-            segs_all = [Segment(id=s["id"], text=s["text"], kind=s.get("kind", "paragraph"),
-                                tokens=estimate_tokens(s["text"])) for s in job.segments]
-            run = _Run(job, segs_all, mentions or [])
-            held_reason = None
-            try:
-                _translate_chunk(run, ch)
-            except (AIHeld, BudgetExceeded) as e:
-                held_reason = f"{type(e).__name__}: {str(e)[:300]}"
-            ch.attempts = list(ch.attempts or []) + run.attempts
-            ch.cost = float(ch.cost or 0) + run.cost
-            ch.updated_at = utcnow()
-            job.cost = float(job.cost or 0) + run.cost
-            job.input_tokens += run.tokens_in
-            job.output_tokens += run.tokens_out
-            job.calls += run.calls
-            job.latency_ms += run.latency
+            job.status, job.started_at, job.reason = "running", job.started_at or utcnow(), None
+            seq_ids = [c.id for c in db.scalars(select(TranslationChunk).where(
+                TranslationChunk.job_id == job.id, TranslationChunk.status != "done").order_by(TranslationChunk.seq)).all()]
+        for cid in seq_ids:
+            with session_scope() as db:
+                job = db.get(TranslationJob, job_id)
+                ch = db.get(TranslationChunk, cid)
+                if ch.status == "done":
+                    continue
+                segs_all = [Segment(id=s["id"], text=s["text"], kind=s.get("kind", "paragraph"),
+                                    tokens=estimate_tokens(s["text"])) for s in job.segments]
+                lock = mentions if mentions is not None else (job.identity_lock or [])
+                run = _Run(job, segs_all, lock, chunk_seq=ch.seq, n_segments=len(ch.segment_ids))
+                held_reason = None
+                try:
+                    _translate_chunk(run, ch)
+                except (AIHeld, BudgetExceeded) as e:
+                    held_reason = f"{type(e).__name__}: {str(e)[:300]}"
+                with db.no_autoflush:
+                    # checkpoint only while the lease is ours and nobody else finished this chunk meanwhile
+                    ours = db.execute(update(TranslationJob).where(
+                        TranslationJob.id == job_id, TranslationJob.lease_owner == me)
+                        .values(lease_until=utcnow() + timedelta(seconds=lease_seconds))
+                        .returning(TranslationJob.id)).first()
+                    other_done = db.execute(select(TranslationChunk.status).where(TranslationChunk.id == cid)
+                                            .with_for_update()).scalar() == "done"
+                if not ours or other_done:
+                    db.rollback()
+                    return {"job_id": str(job_id), "status": "busy",
+                            "reason": "lease lost" if not ours else "chunk finished by another worker"}
+                ch.attempts = list(ch.attempts or []) + run.attempts
+                ch.cost = float(ch.cost or 0) + run.cost
+                ch.updated_at = utcnow()
+                job.cost = float(job.cost or 0) + run.cost
+                job.input_tokens += run.tokens_in
+                job.output_tokens += run.tokens_out
+                job.calls += run.calls
+                job.latency_ms += run.latency
+                if held_reason:
+                    ch.status = "pending"  # resume here; answers so far are in the call journal
+                    for k in ("result", "findings"):
+                        setattr(ch, k, {} if k == "result" else [])
+                    job.status, job.reason = "held", held_reason
             if held_reason:
-                ch.status = "pending"  # resume here; paid answers so far are in the ledger and response cache
-                job.status, job.reason = "held", held_reason
-        if held_reason:
-            raise AIHeld(f"translation job held: {held_reason}", code="translation_held")
-    return finish(job_id)
+                raise AIHeld(f"translation job held: {held_reason}", code="translation_held")
+        return finish(job_id)
+    finally:
+        _release(job_id, me)
 
 
 def finish(job_id) -> dict:
@@ -369,6 +491,15 @@ def finish(job_id) -> dict:
         missing = [s.id for s in segs if s.id not in out]
         findings += [{"block_id": m, "code": "missing_block"} for m in missing
                      if not any(f["block_id"] == m and f["code"] == "missing_block" for f in findings)]
+        # Character Identity Lock on whole segments: a split or a fallback model must not lose a locked name
+        lock = job.identity_lock or []
+        if lock:
+            ids = {m["block_id"] for m in lock}
+            src = [{"block_id": s.id, "text": s.text, "kind": s.kind} for s in segs if s.id in ids and s.id in out]
+            have = {(f["block_id"], f.get("entity_id")) for f in findings if f["code"] in NAME_CODES}
+            for f in quality.check_segments(src, out, job.target_lang, lock):
+                if f["code"] in NAME_CODES and (f["block_id"], f.get("entity_id")) not in have:
+                    findings.append({**f, "stage": "assembled"})
         job.output, job.findings = out, findings
         job.status = "review_required" if quality.blocking(findings) else "completed"
         job.finished_at = utcnow()
@@ -387,7 +518,8 @@ def summary(job: TranslationJob) -> dict:
 # ---------------------------------------------------------------- LITERARY: a novel chapter
 
 def create_chapter_job(db: Session, chapter_id, target_lang: str, model_ids: list, purpose: str = "test",
-                       created_by: str | None = None, mode_policy: dict | None = None) -> tuple[TranslationJob, list]:
+                       created_by: str | None = None, mode_policy: dict | None = None,
+                       max_cost: float | None = None) -> tuple[TranslationJob, list]:
     from app.models import SourceChapter
 
     ch = db.get(SourceChapter, chapter_id)
@@ -397,8 +529,8 @@ def create_chapter_job(db: Session, chapter_id, target_lang: str, model_ids: lis
     job = create_job(db, segments=inp["segments"], target_lang=target_lang, model_ids=model_ids,
                      terminology=inp["terminology"], context=inp["context"], purpose=purpose, ref_type="chapter",
                      ref_id=str(ch.id), novel_id=ch.novel_id, chapter_id=ch.id, source_revision=inp["source_revision"],
-                     mode_policy=mode_policy, created_by=created_by)
-    return job, inp["mentions"]
+                     mode_policy=mode_policy, created_by=created_by, identity_lock=inp["mentions"], max_cost=max_cost)
+    return job, job.identity_lock
 
 
 def save_as_draft(db: Session, job: TranslationJob, by: str = "engine"):
@@ -409,6 +541,12 @@ def save_as_draft(db: Session, job: TranslationJob, by: str = "engine"):
 
     if job.ref_type != "chapter" or job.status not in ("completed", "review_required"):
         raise ValidationFailed("only a finished chapter job can be saved as a draft")
+    missing = [s["id"] for s in job.segments if s["id"] not in (job.output or {})]
+    if missing:  # an incomplete chapter is never stored as a translation, not even as an invalid draft
+        raise ValidationFailed(f"translation incomplete: {len(missing)} segment(s) missing ({', '.join(missing[:5])})")
+    blocking = quality.blocking(job.findings or [])
+    if job.status == "completed" and blocking:
+        raise ValidationFailed("inconsistent job: completed with blocking findings")
     ch = db.get(SourceChapter, job.chapter_id)
     if ch.current_revision != job.source_revision:
         raise ValidationFailed("the chapter source changed since this job; translate again")
@@ -421,7 +559,23 @@ def save_as_draft(db: Session, job: TranslationJob, by: str = "engine"):
                         "is_mock": False, "cost": float(job.cost or 0), "calls": job.calls, "created_by": by,
                         "glossary_version": (job.context or {}).get("glossary_version") or 0,
                         "knowledge_revision": (job.context or {}).get("knowledge_revision") or 0},
-                       quality.blocking(job.findings or []))
+                       blocking)  # any blocking finding -> revision status 'invalid', never 'valid'
     job.translation_revision_id = r.id
     db.flush()
     return r
+
+
+def verify(job: TranslationJob) -> dict:
+    """Reproducibility check: the stored snapshots still hash to what the job was configured with."""
+    segs = from_blocks(job.segments)
+    cfg = job.config or {}
+    checks = {"config": _sha(cfg) == job.config_sha256,
+              "source": _sha([s.as_dict() for s in segs]) == job.source_sha256,
+              "terminology": _sha(job.terminology or []) == cfg.get("terminology_sha256"),
+              "context": _sha(job.context or {}) == cfg.get("context_sha256"),
+              "identity_lock": _sha(job.identity_lock or []) == cfg.get("identity_lock_sha256")}
+    return {"ok": all(checks.values()), "checks": checks, "glossary_version": cfg.get("glossary_version"),
+            "knowledge_revision": cfg.get("knowledge_revision"), "source_revision": job.source_revision,
+            "engine": cfg.get("engine"), "domain": cfg.get("domain"),
+            "models": [{k: m.get(k) for k in ("model_name", "provider", "endpoint", "template_set", "limits_basis")}
+                       for m in cfg.get("models", [])]}

@@ -76,6 +76,11 @@ class TranslationJob(UUIDPk, Timestamps, Base):
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     translation_revision_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))  # draft made from it
+    # Character Identity Lock snapshot (mentions: block_id, surface, name): checked on whole segments after assembly
+    identity_lock: Mapped[list] = mapped_column(JSONB, default=list)
+    # single runner: a worker claims the job for a while; a second delivery of the same job finds it claimed
+    lease_owner: Mapped[str | None] = mapped_column(String(64))
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class TranslationChunk(UUIDPk, Base):
@@ -97,3 +102,25 @@ class TranslationChunk(UUIDPk, Base):
     provider_name: Mapped[str | None] = mapped_column(String(100))
     cost: Mapped[float] = mapped_column(Float, default=0.0)
     updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class TranslationCall(UUIDPk, Base):
+    """Call journal: every answer received from a provider is written here at once, in its own transaction, before
+    the chunk checkpoint. A worker that dies after the answer but before the checkpoint replays the answer from here
+    on resume instead of sending (and paying for) the same request again. call_key = job + model + exact request +
+    retry ordinal, so a deliberate fresh retry is a different key."""
+
+    __tablename__ = "translation_calls"
+    job_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("translation_jobs.id", ondelete="CASCADE"))
+    chunk_seq: Mapped[int] = mapped_column(Integer)
+    call_key: Mapped[str] = mapped_column(String(64), unique=True)
+    model_name: Mapped[str] = mapped_column(String(200))
+    request_sha256: Mapped[str] = mapped_column(String(64))
+    text: Mapped[str] = mapped_column(Text)
+    stop_reason: Mapped[str | None] = mapped_column(String(40))
+    ledger_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    input_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    output_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    cost: Mapped[float] = mapped_column(Float, default=0.0)
+    is_mock: Mapped[bool] = mapped_column(default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

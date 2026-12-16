@@ -1,6 +1,6 @@
 """Translation Engine stage 2: Model Capability Registry, translation jobs and chunk checkpoints.
 
-Adds three tables; changes no existing table or value.
+Adds four tables (capabilities, jobs with a single-runner lease, chunk checkpoints, call journal); changes no existing table or value.
 
 Revision ID: 0021
 Revises: 0020
@@ -65,6 +65,9 @@ def upgrade() -> None:
     sa.Column('started_at', sa.DateTime(timezone=True), nullable=True),
     sa.Column('finished_at', sa.DateTime(timezone=True), nullable=True),
     sa.Column('translation_revision_id', sa.UUID(), nullable=True),
+    sa.Column('identity_lock', J, nullable=False),
+    sa.Column('lease_owner', sa.String(length=64), nullable=True),
+    sa.Column('lease_until', sa.DateTime(timezone=True), nullable=True),
     sa.Column('id', sa.UUID(), nullable=False),
     sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=False),
     sa.Column('updated_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=False),
@@ -91,9 +94,29 @@ def upgrade() -> None:
     sa.PrimaryKeyConstraint('id', name=op.f('pk_translation_chunks')),
     sa.UniqueConstraint('job_id', 'seq', name=op.f('uq_translation_chunks_job_id_seq'))
     )
+    op.create_table('translation_calls',
+    sa.Column('job_id', sa.UUID(), nullable=False),
+    sa.Column('chunk_seq', sa.Integer(), nullable=False),
+    sa.Column('call_key', sa.String(length=64), nullable=False),
+    sa.Column('model_name', sa.String(length=200), nullable=False),
+    sa.Column('request_sha256', sa.String(length=64), nullable=False),
+    sa.Column('text', sa.Text(), nullable=False),
+    sa.Column('stop_reason', sa.String(length=40), nullable=True),
+    sa.Column('ledger_id', sa.UUID(), nullable=True),
+    sa.Column('input_tokens', sa.Integer(), nullable=False),
+    sa.Column('output_tokens', sa.Integer(), nullable=False),
+    sa.Column('cost', sa.Float(), nullable=False),
+    sa.Column('is_mock', sa.Boolean(), nullable=False),
+    sa.Column('created_at', sa.DateTime(timezone=True), nullable=False),
+    sa.Column('id', sa.UUID(), nullable=False),
+    sa.ForeignKeyConstraint(['job_id'], ['translation_jobs.id'], name=op.f('fk_translation_calls_job_id_translation_jobs'), ondelete='CASCADE'),
+    sa.PrimaryKeyConstraint('id', name=op.f('pk_translation_calls')),
+    sa.UniqueConstraint('call_key', name=op.f('uq_translation_calls_call_key'))
+    )
 
 
 def downgrade() -> None:
+    op.drop_table('translation_calls')
     op.drop_table('translation_chunks')
     op.drop_index('ix_translation_jobs_ref', table_name='translation_jobs')
     op.drop_table('translation_jobs')

@@ -248,19 +248,12 @@ def translation_edit_chapter(ctx: JobContext) -> dict:
 
 @handler("translation.engine_job", queue="translation", max_attempts=1)
 def translation_engine_job(ctx: JobContext) -> dict:
-    """Run or resume a Translation Engine job (checkpointed per chunk: a rerun never pays for finished chunks)."""
-    from app.core.db import session_scope
-    from app.models import TranslationJob
-    from app.services.knowledge import glossary
+    """Run or resume a Translation Engine job (checkpointed per chunk, call journal: a rerun never pays for finished
+    chunks or for answers already received). Uses the job's own Identity Lock snapshot (reproducible); a job claimed
+    by another worker is left alone."""
     from app.services.translation.engine import jobs
 
-    mentions = []
-    with session_scope() as db:
-        j = db.get(TranslationJob, ctx.payload["job_id"])
-        if j is not None and j.ref_type == "chapter" and j.chapter_id:
-            mentions = glossary.identity_lock(db, j.chapter_id, j.target_lang)["mentions"]
-            mentions = [{**m, "entity_id": str(m["entity_id"])} for m in mentions]
-    return jobs.run_job(ctx.payload["job_id"], mentions)
+    return jobs.run_job(ctx.payload["job_id"])
 
 
 @handler("ai.benchmark_run", queue="translation", max_attempts=1)

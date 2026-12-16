@@ -90,6 +90,7 @@ class JobIn(BaseModel):
     terminology: list[dict] = []
     purpose: str = Field("test", pattern="^(production|benchmark|test)$")
     mode_policy: dict = {}
+    max_cost: float | None = Field(None, ge=0)  # optional job cost cap, checked before every request
 
 
 def job_out(job: TranslationJob, chunks: list[TranslationChunk] | None = None) -> dict:
@@ -98,6 +99,7 @@ def job_out(job: TranslationJob, chunks: list[TranslationChunk] | None = None) -
            "translation_revision_id": str(job.translation_revision_id) if job.translation_revision_id else None}
     if chunks is not None:
         out.update(segments=job.segments, output=job.output, findings_list=job.findings, terminology=job.terminology,
+                   identity_lock=job.identity_lock, reproducibility=jobs.verify(job),
                    chunks=[{"seq": c.seq, "status": c.status, "segment_ids": c.segment_ids, "mode": c.mode,
                             "model": c.model_name, "provider": c.provider_name, "cost": c.cost,
                             "est_input_tokens": c.est_input_tokens, "est_output_tokens": c.est_output_tokens,
@@ -110,11 +112,11 @@ def create_translation_job(body: JobIn, actor: Actor = Depends(operator), db: Se
     try:
         if body.chapter_id:
             job, _ = jobs.create_chapter_job(db, body.chapter_id, body.target_lang, body.model_ids, body.purpose,
-                                             actor.label, body.mode_policy)
+                                             actor.label, body.mode_policy, max_cost=body.max_cost)
         elif body.segments:
             job = jobs.create_job(db, segments=body.segments, target_lang=body.target_lang, model_ids=body.model_ids,
                                   terminology=body.terminology, purpose=body.purpose, ref_type="text",
-                                  mode_policy=body.mode_policy, created_by=actor.label)
+                                  mode_policy=body.mode_policy, created_by=actor.label, max_cost=body.max_cost)
         else:
             raise ValidationFailed("give chapter_id or segments")
     except ValidationFailed as e:
