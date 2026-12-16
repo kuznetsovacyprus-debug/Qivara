@@ -695,7 +695,7 @@ judges, genre ratings and per-language/genre production profiles. Owner change o
 | Stage | Content | State |
 |---|---|---|
 | 1. Registry | model types, dynamic families, presets (OpenRouter, custom, self-hosted, direct vendor APIs), Hy-MT specs and official templates | **Accepted 2026-12-16 09:37 UTC** (see ACCEPTANCE.md) |
-| 2. Model Capability Registry + Translation Adapter (LITERARY domain profile), started 2026-12-16 with owner approval | capabilities per model version and endpoint (confirmed / declared / unverified), official templates per version, terminology, context, style, formatted/delimiters, token-aware chunking with block ids, work memory + Character Identity Lock, assembly, completeness, context overflow / truncated answer | Done, awaiting owner acceptance (not deployed) |
+| 2. Model Capability Registry + Translation Adapter (LITERARY domain profile), started 2026-12-16 with owner approval | capabilities per model version and endpoint (confirmed / declared / unverified), official templates per version, terminology, context, style, formatted/delimiters, token-aware chunking with block ids, work memory + Character Identity Lock, assembly, completeness, context overflow / truncated answer | **Accepted 2026-12-16** (preliminary 10:05 UTC, final with the merge of PR #4; see ACCEPTANCE.md) |
 | 3. Translation Lab | resumes paused phase C (branch `wip/phase-c-translation-lab`, its migration becomes 0022): single models and chains (analysis → translation → literary edit → QA), RU and EN separately, blind comparison, several AI judges + editor score, stage costs incl. reasoning/cache/retries, omissions, terminology errors, refusals, speed, genre ratings, best profiles per language and genre | Not started |
 | 4. Self-hosted endpoints | own GPU endpoint in the admin, GPU-hour / processing / idle accounting, cost per chapter (endpoints with auth `none`, GPU-hour pricing instead of per-token) | Not started |
 | 5. Live import and estimate | import from Atlas Cloud and OpenRouter, current prices, budget estimate for paid tests, owner approval | Needs the owner: hosts and key |
@@ -747,7 +747,7 @@ judges, genre ratings and per-language/genre production profiles. Owner change o
   `alembic check` clean; frontend `tsc` and `next build` pass. No paid calls; kill switch, budgets, price history,
   ledger, audit log and retry tracking untouched.
 
-**Stage 2 — done, awaiting owner acceptance (not deployed).** Migration 0021. Code in
+**Stage 2 — accepted 2026-12-16 (not deployed).** Migration 0021. Code in
 `backend/app/services/translation/engine/`; all tests on mock endpoints, no paid inference, no GPU, no deploy.
 - Model Capability Registry (`ai_model_capabilities`): one row per model (= model version on one endpoint) and
   capability key: languages, context window, max output, terminology, glossary, context, formatting preservation,
