@@ -111,12 +111,14 @@ def _snap(db, m: AIModel, p: AIProvider) -> dict:
             "price_id": pr.id if pr else None, "provider": p.name, "mtype": m.model_type or "general_llm"}
 
 
-def complete_with_model(model_id, req: AIRequest, purpose: str = "benchmark") -> AIResponse:
-    """One call to one specific model (Benchmark Lab, model tests): same budget, ledger and live-call rules."""
+def complete_with_model(model_id, req: AIRequest, purpose: str = "benchmark", allow_disabled: bool = False) -> AIResponse:
+    """One call to one specific model (Benchmark Lab, Translation Lab, model tests): same budget, ledger, kill switch
+    and live-call rules. allow_disabled: a Lab benchmark may test a model that is not enabled for production routes
+    (imported models start disabled); its provider must be enabled and it still needs a price to be called."""
     with session_scope() as db:
         m = db.get(AIModel, model_id)
         p = db.get(AIProvider, m.provider_id) if m else None
-        if m is None or p is None or not m.enabled or not p.enabled:
+        if m is None or p is None or not p.enabled or (not m.enabled and not (allow_disabled and purpose == "benchmark")):
             raise ProviderError("model not found or disabled", code="no_model")
         snapshot = [_snap(db, m, p)]
     return _run(req, snapshot, {}, None, req.prompt_version, purpose, "default")

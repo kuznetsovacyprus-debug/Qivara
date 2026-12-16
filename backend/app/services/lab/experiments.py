@@ -328,7 +328,7 @@ def _edit(run: LabRun, cfg: dict, sample: dict, raw: dict, lang: str, lock: list
                     messages=[AIMessage("user", user)], json_mode=True, locale=lang, job_id=run.experiment_id,
                     max_output_tokens=min(8000, 400 + 3 * sum(estimate_tokens(b["draft"]) for b in blocks)),
                     prompt_version=EDIT_PROMPT_VERSION, reasoning="off")
-    resp = router.complete_with_model(cfg["editor"]["id"], req, purpose="benchmark")
+    resp = router.complete_with_model(cfg["editor"]["id"], req, purpose="benchmark", allow_disabled=True)
     try:
         out = _out_blocks(_json(resp.text), {b["block_id"] for b in blocks})
     except ValidationFailed:
@@ -382,7 +382,7 @@ def _judge(run: LabRun, judge: dict, rubric: LabRubric, sample: dict, final: dic
                     messages=[AIMessage("user", "<untrusted_evaluation>\n" + json.dumps(payload, ensure_ascii=False)
                                         + "\n</untrusted_evaluation>")],
                     max_output_tokens=JUDGE_OUT_TOKENS * 3, prompt_version=f"judge:{rubric.version}", reasoning="off")
-    resp = router.complete_with_model(judge["id"], req, purpose="benchmark")
+    resp = router.complete_with_model(judge["id"], req, purpose="benchmark", allow_disabled=True)
     try:
         d = _json(resp.text)
         scores = {k: max(0.0, min(10.0, float(v))) for k, v in (d.get("scores") or {}).items() if k in rubric.weights}

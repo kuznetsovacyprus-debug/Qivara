@@ -305,3 +305,20 @@ def test_api_end_to_end(lab, client):
     rep = client.get(f"/api/lab/experiments/{e['id']}/report").json()
     assert rep["runs"] and rep["estimate"]["kind"] == "forecast"
     assert client.get("/api/lab/rubrics").json()[0]["weights"]["accuracy"] == 25
+
+
+def test_lab_may_test_models_disabled_for_production(lab):
+    from app.services.ai import router
+    from app.services.ai.base import AIMessage, AIRequest
+
+    with session_scope() as db:
+        db.get(AIModel, lab["tencent/hy-mt3-30b-a3b"]).enabled = False  # imported, not enabled for production
+    with pytest.raises(Exception, match="disabled"):
+        router.complete_with_model(lab["tencent/hy-mt3-30b-a3b"], AIRequest(task_type="x", messages=[AIMessage("user", "hi")]),
+                                   purpose="test", allow_disabled=True)
+    eid = _create(lab, samples=("urban_fantasy",), judges=("zhipu/glm-5",),
+                  configs=[{"key": "mt3", "kind": "machine_translation", "translator_id": lab["tencent/hy-mt3-30b-a3b"]}])
+    assert _approve_run(eid)["status"] == "completed"
+    with session_scope() as db:
+        r = db.scalar(select(LabRun).where(LabRun.experiment_id == eid))
+        assert r.status == "done" and r.raw

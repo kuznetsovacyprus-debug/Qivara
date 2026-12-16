@@ -250,7 +250,8 @@ class _Run:
                 raise BudgetExceeded(f"job cost cap {self.max_cost} would be exceeded: spent "
                                      f"{self.cost_before + self.cost:.6f} + estimate {est:.6f}")
         try:
-            resp = router.complete_with_model(entry["model_id"], cr.request, purpose=self.job.purpose)
+            resp = router.complete_with_model(entry["model_id"], cr.request, purpose=self.job.purpose,
+                                              allow_disabled=self.job.purpose == "benchmark")
         except (AIHeld, BudgetExceeded):
             att["error"] = "held"
             self.attempts.append(att)
