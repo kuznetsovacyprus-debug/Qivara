@@ -28,6 +28,13 @@ Safety (final stage 2 check, 2026-12-16):
 - every request, including retries, splits and fallbacks, is reserved against the budgets by the router first, and
   an optional job cost cap (limits.max_cost) is checked before each call;
 - the Character Identity Lock is checked again on whole segments after assembly (a split may cut a name apart).
+
+Paid jobs (audit A2/A3, 2026-12-16): a job whose models are not mock runs only with an explicit approval by an admin
+that names the exact configuration hash and a maximum budget (max_cost alone is not enough), with live calls on,
+budgets in force and no kill switch. Before every request the model, provider, endpoint, mock/live status and prices
+are compared with the frozen configuration: any change holds the job until it is approved again (a job created on a
+mock model never becomes paid by itself). The approved maximum is reserved atomically by the router as the cost scope
+"translation_job:<id>", on the upper bound of each request.
 """
 import hashlib
 import json
@@ -94,7 +101,63 @@ def model_entry(db: Session, m: AIModel, profile: domain.DomainProfile, target_l
             "sampling_params": capabilities.value(caps, "sampling_params"),
             "recommended_params": (spec or {}).get("recommended_params") or {},
             "system_prompt": bool(capabilities.value(caps, "system_prompt", not mt)),
-            "price_in": float(m.input_price_per_mtok or 0), "price_out": float(m.output_price_per_mtok or 0)}
+            "price_in": float(m.input_price_per_mtok or 0), "price_out": float(m.output_price_per_mtok or 0),
+            "is_mock": bool(p.is_mock or p.kind == "mock")}
+
+
+# ---------------------------------------------------------------- paid jobs: approval and runtime checks (A2, A3)
+
+def is_paid(job: TranslationJob) -> bool:
+    return any(not e.get("is_mock", False) for e in (job.config or {}).get("models", []))
+
+
+def approval_valid(job: TranslationJob) -> bool:
+    a = job.approval or {}
+    return bool(a) and not a.get("revoked_at") and a.get("config_sha256") == job.config_sha256 \
+        and a.get("max_budget") is not None and float(a["max_budget"]) > 0
+
+
+def approve_job(db: Session, job: TranslationJob, by: str, max_budget: float | None, confirm_config_sha256: str | None,
+                via: str | None = None) -> dict:
+    """Explicit approval of a (paid) job: the approver confirms the exact frozen configuration and a maximum budget."""
+    if job.status in ("completed", "cancelled"):
+        raise ValidationFailed(f"job is {job.status}")
+    if confirm_config_sha256 != job.config_sha256:
+        raise ValidationFailed("confirm the job's configuration hash (config_sha256) to approve it")
+    if max_budget is None or float(max_budget) <= 0:
+        raise ValidationFailed("a maximum budget (USD) is required to approve a paid job")
+    job.approval = {"by": by, "at": utcnow().isoformat(), "max_budget": float(max_budget),
+                    "config_sha256": job.config_sha256, "via": via, "revoked_at": None}
+    return job.approval
+
+
+def revoke_job_approval(job: TranslationJob, by: str) -> None:
+    if job.approval:
+        job.approval = {**job.approval, "revoked_at": utcnow().isoformat(), "revoked_by": by}
+
+
+def check_entry(job_id, entry: dict) -> dict:
+    """Before every request: the model must still be what was frozen and approved. Returns the live state.
+    Raises AIHeld (no request sent) on any change or a missing approval."""
+    with session_scope() as db:
+        job = db.get(TranslationJob, job_id)
+        m = db.get(AIModel, entry["model_id"])
+        p = db.get(AIProvider, m.provider_id) if m else None
+        if m is None or p is None:
+            raise AIHeld(f"{entry['model_name']}: model no longer exists", code="config_changed")
+        live = {"provider": p.name, "endpoint": p.base_url, "model_name": m.model_name,
+                "is_mock": bool(p.is_mock or p.kind == "mock"), "price_in": float(m.input_price_per_mtok or 0),
+                "price_out": float(m.output_price_per_mtok or 0)}
+        changed = [k for k, v in live.items() if k in entry and entry[k] != v]
+        if entry.get("is_mock") is True and not live["is_mock"]:
+            changed.append("mock->live")
+        if changed:
+            raise AIHeld(f"{entry['model_name']}: configuration changed since approval ({', '.join(sorted(set(changed)))}); "
+                         "approve the job again", code="config_changed")
+        if not live["is_mock"] and not approval_valid(job):
+            raise AIHeld("paid job without a valid approval (configuration hash and maximum budget)",
+                         code="approval_required")
+        return {**live, "max_budget": (job.approval or {}).get("max_budget")}
 
 
 def create_job(db: Session, *, segments: list[dict], target_lang: str, model_ids: list, source_lang: str = "zh",
@@ -102,7 +165,8 @@ def create_job(db: Session, *, segments: list[dict], target_lang: str, model_ids
                purpose: str = "test", ref_type: str | None = None, ref_id: str | None = None, novel_id=None,
                chapter_id=None, source_revision: int | None = None, mode_policy: dict | None = None,
                params: dict | None = None, reasoning: str = "off", created_by: str | None = None,
-               identity_lock: list | None = None, max_cost: float | None = None) -> TranslationJob:
+               identity_lock: list | None = None, max_cost: float | None = None,
+               max_chunk_tokens: int | None = None, fresh: bool = False) -> TranslationJob:
     if target_lang not in ("ru", "en"):
         raise ValidationFailed("target language must be ru or en (direct, independent CN -> RU and CN -> EN)")
     if source_lang != "zh":
@@ -133,12 +197,13 @@ def create_job(db: Session, *, segments: list[dict], target_lang: str, model_ids
         + profile.max_context_tokens
     budgets = [Budget(context_window=e["context_window"], max_output_tokens=e["max_output_tokens"],
                       output_ratio=profile.output_ratio[target_lang], overhead_tokens=overhead,
-                      max_chunk_tokens=profile.max_chunk_tokens) for e in models]
+                      max_chunk_tokens=max_chunk_tokens or profile.max_chunk_tokens) for e in models]
     budget = min(budgets, key=lambda b: b.source_limit())  # every fallback model must fit the same chunks
     chunks = plan_chunks(segs, budget)
     config = {"engine": ADAPTER_VERSION, "domain": {"name": profile.name, "version": profile.version},
               "source_lang": source_lang, "target_lang": target_lang, "models": models, "mode_policy": policy,
-              "params": params or {}, "reasoning": reasoning, "style": profile.style.get(target_lang),
+              "params": params or {}, "reasoning": reasoning, "fresh": bool(fresh),
+              "max_chunk_tokens": max_chunk_tokens or profile.max_chunk_tokens, "style": profile.style.get(target_lang),
               "budget": {"source_limit": budget.source_limit(), "overhead_tokens": overhead,
                          "output_ratio": budget.output_ratio, "margin": budget.margin,
                          "context_window": budget.context_window, "max_output_tokens": budget.max_output_tokens},
@@ -172,8 +237,9 @@ class _Run:
     """State of one chunk while it is being translated (several requests, splits, fallbacks)."""
 
     def __init__(self, job: TranslationJob, all_segments: list[Segment], mentions: list[dict], chunk_seq: int = 0,
-                 n_segments: int = 1):
+                 n_segments: int = 1, gate=None, scopes: dict | None = None):
         self.job, self.cfg = job, job.config
+        self.gate, self.scopes = gate, dict(scopes or {})
         self.chunk_seq = chunk_seq
         lim = self.cfg.get("limits") or {}
         self.max_depth = lim.get("max_split_depth", MAX_SPLIT_DEPTH)
@@ -220,6 +286,7 @@ class _Run:
         cr = adapter.build(self.job_view(entry), segs, self.job.terminology or [], context, max_out)
         cr.request.locale = self.cfg["target_lang"]
         cr.request.novel_id, cr.request.chapter_id = self.job.novel_id, self.job.chapter_id
+        use_cache = use_cache and not self.cfg.get("fresh")  # Lab repeats: a new answer, never the cached one
         cr.request.use_cache = use_cache
         t0 = time.monotonic()
         req_sha = hashlib.sha256(cr.rendered.encode()).hexdigest()
@@ -239,6 +306,14 @@ class _Run:
                                    provider_name=entry["provider"], stop_reason=done.stop_reason, cost=0.0,
                                    ledger_id=done.ledger_id, from_cache=True, is_mock=done.is_mock), att, cr)
         self.requests += 1
+        live = check_entry(self.job.id, entry)  # A2/A3: frozen config, live status and approval, before every request
+        if self.gate is not None:
+            self.gate(entry)  # the caller's own checks (e.g. a Lab experiment's approval and lease)
+        scopes = dict(self.scopes)
+        if not live["is_mock"]:
+            scopes[f"translation_job:{self.job.id}"] = live["max_budget"]
+            cr.request.strict_budget = True
+        cr.request.scope_limits = scopes
         if self.max_cost is not None:  # job cap, before every request (retries, splits and fallbacks included)
             est = (est_in * entry["price_in"] + max_out * entry["price_out"]) / 1_000_000
             if self.cost_before + self.cost + est > float(self.max_cost):
@@ -247,7 +322,8 @@ class _Run:
                 raise BudgetExceeded(f"job cost cap {self.max_cost} would be exceeded: spent "
                                      f"{self.cost_before + self.cost:.6f} + estimate {est:.6f}")
         try:
-            resp = router.complete_with_model(entry["model_id"], cr.request, purpose=self.job.purpose)
+            resp = router.complete_with_model(entry["model_id"], cr.request, purpose=self.job.purpose,
+                                              allow_disabled=self.job.purpose == "benchmark")
         except (AIHeld, BudgetExceeded):
             att["error"] = "held"
             self.attempts.append(att)
@@ -411,10 +487,13 @@ def _release(job_id, me: str) -> None:
                    .values(lease_owner=None, lease_until=None))
 
 
-def run_job(job_id, mentions: list | None = None, worker: str | None = None, lease_seconds: int = LEASE_SECONDS) -> dict:
+def run_job(job_id, mentions: list | None = None, worker: str | None = None, lease_seconds: int = LEASE_SECONDS,
+            max_cost: float | None = None, gate=None, scopes: dict | None = None) -> dict:
     """Translate pending chunks in order; commit after each (checkpoint). AIHeld / BudgetExceeded leave the job
     'held' with finished chunks kept and are re-raised so the job queue retries later. A job claimed by another
-    live worker is left alone ({"status": "busy"})."""
+    live worker is left alone ({"status": "busy"}). max_cost: a caller's current cap (e.g. what is left of a Lab
+    experiment budget), replacing the cap frozen at creation for this run only. gate: the caller's check before every
+    request; scopes: the caller's cost scopes and limits (reserved atomically by the router)."""
     me = worker or uuid.uuid4().hex
     with session_scope() as db:
         job = db.get(TranslationJob, job_id)
@@ -439,7 +518,10 @@ def run_job(job_id, mentions: list | None = None, worker: str | None = None, lea
                 segs_all = [Segment(id=s["id"], text=s["text"], kind=s.get("kind", "paragraph"),
                                     tokens=estimate_tokens(s["text"])) for s in job.segments]
                 lock = mentions if mentions is not None else (job.identity_lock or [])
-                run = _Run(job, segs_all, lock, chunk_seq=ch.seq, n_segments=len(ch.segment_ids))
+                run = _Run(job, segs_all, lock, chunk_seq=ch.seq, n_segments=len(ch.segment_ids), gate=gate,
+                           scopes=scopes)
+                if max_cost is not None:
+                    run.max_cost = max_cost
                 held_reason = None
                 try:
                     _translate_chunk(run, ch)

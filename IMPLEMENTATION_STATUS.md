@@ -696,7 +696,7 @@ judges, genre ratings and per-language/genre production profiles. Owner change o
 |---|---|---|
 | 1. Registry | model types, dynamic families, presets (OpenRouter, custom, self-hosted, direct vendor APIs), Hy-MT specs and official templates | **Accepted 2026-12-16 09:37 UTC** (see ACCEPTANCE.md) |
 | 2. Model Capability Registry + Translation Adapter (LITERARY domain profile), started 2026-12-16 with owner approval | capabilities per model version and endpoint (confirmed / declared / unverified), official templates per version, terminology, context, style, formatted/delimiters, token-aware chunking with block ids, work memory + Character Identity Lock, assembly, completeness, context overflow / truncated answer | **Accepted 2026-12-16** (preliminary 10:05 UTC, final with the merge of PR #4; see ACCEPTANCE.md) |
-| 3. Translation Lab | resumes paused phase C (branch `wip/phase-c-translation-lab`, its migration becomes 0022): single models and chains (analysis → translation → literary edit → QA), RU and EN separately, blind comparison, several AI judges + editor score, stage costs incl. reasoning/cache/retries, omissions, terminology errors, refusals, speed, genre ratings, best profiles per language and genre | Not started |
+| 3. Translation Lab | new Lab on the Translation Engine (migration 0022): datasets, four configurations, blind review, independent AI judges + automatic checks + human review, economics (forecast vs actual), rankings, owner approvals as records; admin /translation-lab | Done, awaiting owner acceptance (not deployed) |
 | 4. Self-hosted endpoints | own GPU endpoint in the admin, GPU-hour / processing / idle accounting, cost per chapter (endpoints with auth `none`, GPU-hour pricing instead of per-token) | Not started |
 | 5. Live import and estimate | import from Atlas Cloud and OpenRouter, current prices, budget estimate for paid tests, owner approval | Needs the owner: hosts and key |
 
@@ -822,6 +822,67 @@ judges, genre ratings and per-language/genre production profiles. Owner change o
   are part of stage 3 (Translation Lab UI); connecting the engine to the automatic chapter pipeline is a separate
   stage 6 "Production integration", only after the real benchmark (stage 5) and the owner's approval of the chosen
   profiles. Recorded in docs/TRANSLATION_ROADMAP.md.
+
+**Stage 3 — Translation Lab: done, awaiting owner acceptance (not deployed).** Migration 0022, code in
+`backend/app/services/lab/`, API `/api/lab/*`, admin `/translation-lab` (experiments, new experiment, datasets,
+rankings, owner approvals), `/translation-lab/{id}` (forecast, approval, run, side-by-side comparison, review) and
+`/translation-lab/engine` (capability registry editor and engine jobs: the stage 2 admin pages). All tests on mock
+endpoints; no paid request, no GPU, no deploy.
+- Datasets (`lab_datasets`), versioned and frozen: reference set v1 (`backend/data/lab/reference_v1.json`, 11
+  original passages written for the Lab: xianxia, xuanhuan, wuxia, historical romance, modern romance, urban
+  fantasy, system novel, dialogue, complex description, idioms, ensemble scene with many characters and terms; terms
+  and locked names in RU and EN); own text (paste or .txt upload, up to 30,000 characters); a catalog chapter
+  (current source revision, locked names RU/EN, spoiler-safe background; read-only).
+- Experiments (`lab_experiments`, `lab_runs`): one target language each (CN→RU and CN→EN never mixed), up to 8
+  configurations of the four kinds GENERAL_LLM / MACHINE_TRANSLATION / MT + LLM Editor / GENERAL_LLM + LLM Editor,
+  any models, providers, endpoints, parameters, chunk size, with or without glossary, context and Identity Lock;
+  1–5 repeats (repeats bypass the response cache) for stability; frozen configuration hash.
+- Stages kept apart per run: original (dataset), raw translation (a Translation Engine job, purpose benchmark),
+  literary edit, automatic checks, AI judges, human review and corrected copy, final.
+- Evaluation: versioned rubric (`lab_rubrics`, rubric-v1 = owner's weights 25/20/15/10/10/10/5/5, critical types,
+  judge prompt); independent judges (a translator or editor of the experiment cannot judge); automatic checks
+  (missing, untranslated, repetition, added content, terminology, Identity Lock); human scores, critical errors and
+  edited copy (edit volume). A result without human review is "preliminary"; a single judge is labelled as such.
+  Critical errors, lost text and Identity Lock violations are counted apart and rank a configuration below all
+  configurations without them, whatever its average.
+- Blind: configurations get shuffled letters; API and UI hide models, providers and judges until an admin reveals
+  (audited); blind experiments stay out of rankings until revealed.
+- Economics per run and configuration: primary translation, retries (splits, segment retries, fallbacks), editing,
+  QA/judges, total, per 1,000 Chinese characters, per chapter, novel forecast, tokens, time, errors, edit volume;
+  forecast (before the run, with a 25 % retry reserve) stored apart from actual costs.
+- Runs only after approval; paid models need a maximum budget and the confirmed forecast sum; the experiment budget is
+  checked before every engine, edit and judge request (held, resumed without paying twice); global budgets, ledger
+  and kill switch apply through the AI Router. The Lab may test models disabled for production routes
+  (`allow_disabled`, purpose benchmark only; they still need a price).
+- Rankings by language, genre and configuration kind; owner approvals (`lab_approvals`) record a configuration for
+  a future Economy / Balanced / Premium profile and require human-reviewed results; they change no route or profile.
+  No automatic winner, nothing reaches production.
+- `python -m app.cli lab-demo`: offline demo (labelled mock provider, two [MOCK] experiments).
+- Real benchmark plan for the owner: `docs/TRANSLATION_LAB_BENCHMARK_PLAN.md` v2 (2026-12-16): phased P0–P5 with
+  stop points (judge calibration, screening of 11 translators, finalists on 6 real chapters, stability, report);
+  1,388 requests, forecast $8.87, with reserve $11.09, phase caps $12.50 of the $20 cap. Not run; spending not approved.
+- Final read-only audit (owner request 2026-12-16 12:31 UTC): `docs/TRANSLATION_LAB_AUDIT_2026-12-16.md`, findings
+  A1–A11 (A4 high: parallel runs of one experiment). Hand-over for another agent: `HANDOVER.md`.
+- Audit remediation (owner's decision 2026-12-16 16:47 UTC, mock only), migration 0023: A4 experiment lease +
+  heartbeat, unit claim, one engine job per unit, journal of editor / judge calls (`lab_calls`), unknown outcomes held
+  and never re-sent; A2 approved hash + paid status re-checked before every run and call; A3 paid engine jobs need an
+  admin approval (config hash + maximum budget); A5-budget upper-bound reservation and budget hierarchy (campaign,
+  phase shared by its experiments, experiment, unit; cost scopes on the ledger; unallocated reserve never spendable);
+  A11 prompt registry upsert; A5 prompt texts + SHA-256, MT spec hash, `verify()`, new experiment versions (and a fixed
+  criteria order in the judge prompt); A7-review versioned reviews, several reviewers, explicit final score,
+  revocable / superseded approvals; A8-inj injection dataset `backend/data/lab/injection_v1.json` + tests; A1 lab-demo
+  refused in production, demo models disabled, no mock provider on production routes. Tests:
+  `tests/test_lab_remediation.py` (24). Full suite 340 passed, 1 skipped. A6, A7, A8 UI, A9, A10 go to the free P0
+  (separate PR after acceptance): `docs/TRANSLATION_LAB_P0_PLAN.md`. Benchmark plan v3 (phases P0–P5, $9.01 forecast,
+  $11.26 with reserve, caps $12.50 of $20; spending not approved).
+- The paused draft branch `wip/phase-c-translation-lab` (built on the old benchmark tables, untested) is superseded
+  and not merged.
+- Tests: tests/test_translation_lab.py (13). Full suite 316 passed, 1 skipped; ruff clean; alembic 0022 up / down /
+  up and `alembic check` clean; frontend typecheck and build pass.
+- Known limits: mock answers only (quality numbers in the demo mean nothing); judge prompt and rubric are v1 and
+  need calibration on real results; side-by-side shows one sample at a time; edits by the editor are saved through the
+  API (UI has scores, critical errors and notes); novel forecast uses chapter size and chapter count options
+  (default 3,000 characters x 1,000 chapters).
 - Known limits: terminology + context in one Hy-MT prompt is not an official template, so off by default; delimiter
   /formatted modes not used yet (structure kept by paragraph splitting); OpenRouter accepts only temperature for
   Hy-MT; self-hosted endpoints with no API key and GPU-hour costs come in stage 4; output ratios are estimates to be

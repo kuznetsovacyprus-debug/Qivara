@@ -269,6 +269,7 @@ def main(argv=None) -> int:
     sub.add_parser("seed-priority-novels")
     sub.add_parser("seed-ai-catalog")
     sub.add_parser("seed-model-families", help="add model families missing from the registry (keeps admin edits)")
+    sub.add_parser("lab-demo", help="offline Translation Lab demo: labelled mock provider and two [MOCK] experiments")
     adp = sub.add_parser("ai-add-provider", help="register a provider from a preset (no key printed, nothing called)")
     adp.add_argument("--preset", required=True, help="openrouter | atlas_cloud | direct:<family>")
     sub.add_parser("ai-check")
@@ -326,6 +327,11 @@ def main(argv=None) -> int:
         print(generate_key())
     elif a.cmd == "create-admin":
         create_admin(a.email, a.password)
+    elif a.cmd == "lab-demo":
+        from app.services.lab import demo
+
+        for eid in demo.run_demo():
+            print(f"experiment {eid}")
     elif a.cmd == "seed-dev":
         seed_dev()
     elif a.cmd == "seed-candidates":

@@ -7,7 +7,7 @@ approved terminology, Character Identity Lock) arrive through a domain profile a
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy import DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -45,7 +45,10 @@ class TranslationJob(UUIDPk, Timestamps, Base):
     separate, later revision."""
 
     __tablename__ = "translation_jobs"
-    __table_args__ = (Index("ix_translation_jobs_ref", "ref_type", "ref_id"),)
+    __table_args__ = (Index("ix_translation_jobs_ref", "ref_type", "ref_id"),
+                      # one engine job per Lab work unit: a second worker cannot create (and pay for) another (A4)
+                      Index("uq_translation_jobs_lab_unit", "ref_id", unique=True,
+                            postgresql_where=text("ref_type = 'lab'")))
     status: Mapped[str] = mapped_column(String(20), default="pending")
     domain: Mapped[str] = mapped_column(String(20), default="literary")
     source_lang: Mapped[str] = mapped_column(String(10), default="zh")
@@ -81,6 +84,8 @@ class TranslationJob(UUIDPk, Timestamps, Base):
     # single runner: a worker claims the job for a while; a second delivery of the same job finds it claimed
     lease_owner: Mapped[str | None] = mapped_column(String(64))
     lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # explicit approval of a paid job (A3): {by, at, max_budget, config_sha256, via, revoked_at}
+    approval: Mapped[dict | None] = mapped_column(JSONB)
 
 
 class TranslationChunk(UUIDPk, Base):

@@ -94,7 +94,8 @@ class JobIn(BaseModel):
 
 
 def job_out(job: TranslationJob, chunks: list[TranslationChunk] | None = None) -> dict:
-    out = {**jobs.summary(job), "domain": job.domain, "ref_type": job.ref_type, "ref_id": job.ref_id,
+    out = {**jobs.summary(job), "paid": jobs.is_paid(job), "approval": job.approval,
+           "approval_valid": jobs.approval_valid(job), "domain": job.domain, "ref_type": job.ref_type, "ref_id": job.ref_id,
            "purpose": job.purpose, "config": job.config, "created_at": job.created_at.isoformat() if job.created_at else None,
            "translation_revision_id": str(job.translation_revision_id) if job.translation_revision_id else None}
     if chunks is not None:
@@ -153,12 +154,48 @@ def run_translation_job(jid: uuid.UUID, actor: Actor = Depends(operator), db: Se
         raise HTTPException(404, "Job not found")
     if j.status in ("completed", "cancelled"):
         raise HTTPException(409, f"job is {j.status}")
+    if jobs.is_paid(j) and not jobs.approval_valid(j):
+        raise HTTPException(409, "paid job: an admin must approve it first (configuration hash and maximum budget)")
     q, created = engine.enqueue(db, "translation.engine_job", {"job_id": str(j.id)},
                                 idempotency_key=f"translation.engine_job:{j.id}:{j.calls}:{j.status}",
                                 novel_id=j.novel_id, priority=120, created_by=actor.label)
     audit.record(db, actor, "translation.job_queued", "translation_job", j.id, {"queue_job": str(q.id)})
     db.commit()
     return {"queued": created, "queue_job_id": str(q.id)}
+
+
+class JobApprovalIn(BaseModel):
+    max_budget: float = Field(..., gt=0)
+    confirm_config_sha256: str = Field(..., min_length=64, max_length=64)
+
+
+@router.post("/api/translation-engine/jobs/{jid}/approve")
+def approve_translation_job(jid: uuid.UUID, body: JobApprovalIn, actor: Actor = Depends(admin),
+                            db: Session = Depends(get_db)):
+    """Explicit approval of a paid job (admin): exact configuration hash + maximum budget. Without it a job on a
+    paid model is never run."""
+    j = db.get(TranslationJob, jid)
+    if j is None:
+        raise HTTPException(404, "Job not found")
+    try:
+        a = jobs.approve_job(db, j, actor.label or "admin", body.max_budget, body.confirm_config_sha256)
+    except ValidationFailed as e:
+        raise HTTPException(400, str(e)) from e
+    audit.record(db, actor, "translation.job_approved", "translation_job", j.id,
+                 {"max_budget": a["max_budget"], "config_sha256": a["config_sha256"]})
+    db.commit()
+    return job_out(j)
+
+
+@router.post("/api/translation-engine/jobs/{jid}/revoke-approval")
+def revoke_translation_job_approval(jid: uuid.UUID, actor: Actor = Depends(admin), db: Session = Depends(get_db)):
+    j = db.get(TranslationJob, jid)
+    if j is None:
+        raise HTTPException(404, "Job not found")
+    jobs.revoke_job_approval(j, actor.label or "admin")
+    audit.record(db, actor, "translation.job_approval_revoked", "translation_job", j.id, {})
+    db.commit()
+    return job_out(j)
 
 
 @router.post("/api/translation-engine/jobs/{jid}/save-draft")

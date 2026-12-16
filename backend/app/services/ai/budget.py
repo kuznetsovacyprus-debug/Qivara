@@ -66,9 +66,17 @@ def spent(db: Session, b: Budget) -> Decimal:
     return Decimal(db.scalar(q) or 0)
 
 
-def reserve(db: Session, ledger: UsageLedger, dedup_minutes: int = 0) -> None:
-    """Check every applicable budget (and, for paid calls, that the identical request is not already in flight or
-    of unknown outcome), then insert the reservation row - all under one advisory lock. Caller commits."""
+def scope_spent(db: Session, tag: str) -> Decimal:
+    """Settled costs, active reservations and calls of unknown outcome (at their estimate) of one cost scope."""
+    q = select(func.coalesce(func.sum(func.coalesce(UsageLedger.actual_cost, UsageLedger.estimated_cost)), 0)).where(
+        UsageLedger.status.in_(("reserved", "settled", "unknown")), UsageLedger.scopes.contains([tag]))
+    return Decimal(db.scalar(q) or 0)
+
+
+def reserve(db: Session, ledger: UsageLedger, dedup_minutes: int = 0, scope_limits: dict | None = None) -> None:
+    """Check every applicable budget and every scope limit (and, for paid calls, that the identical request is not
+    already in flight or of unknown outcome), then insert the reservation row - all under one advisory lock, so
+    parallel workers can never pass a limit that only one of them fits into. Caller commits."""
     db.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": BUDGET_LOCK_KEY})
     if dedup_minutes and ledger.idempotency_key:
         dup = db.scalar(select(UsageLedger).where(
@@ -101,6 +109,13 @@ def reserve(db: Session, ledger: UsageLedger, dedup_minutes: int = 0) -> None:
                          f"Budget {b.alert_threshold_pct}% threshold reached ({b.scope} {b.period})",
                          f"spent {used + est:.2f} of {b.limit_amount} {b.currency}",
                          dedup_key=f"budget_threshold:{b.id}:{start.date() if start else 'total'}")
+    for tag, limit in sorted((scope_limits or {}).items()):
+        if limit is None:
+            continue
+        used = scope_spent(db, tag)
+        if used + est > Decimal(str(limit)):
+            raise BudgetExceeded(f"limit of {tag} would be exceeded: spent and reserved {used:.6f} + upper bound "
+                                 f"{est:.6f} > limit {Decimal(str(limit)):.6f}", details={"scope": tag})
     db.add(ledger)
     db.flush()
 

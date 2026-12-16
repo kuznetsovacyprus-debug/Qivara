@@ -1,0 +1,515 @@
+{
+ "key": "reference",
+ "version": 1,
+ "title": "Qivara reference set v1 (original synthetic passages)",
+ "note": "All passages were written for the Lab on 2026-12-16 (original text, no third-party novel quoted). Names and terms are fictional. Use for method checks and relative comparison; real chapters from the catalog complement it.",
+ "samples": [
+  {
+   "key": "xianxia",
+   "title": "Xianxia: breakthrough at the sect",
+   "genre": "xianxia",
+   "text_type": "narrative",
+   "segments": [
+    {
+     "id": "x1",
+     "text": "第三章 筑基"
+    },
+    {
+     "id": "x2",
+     "text": "青云宗后山的灵泉旁，沈砚盘膝而坐。三日来，他体内的灵气如潮水般翻涌，丹田中的气旋越转越快。"
+    },
+    {
+     "id": "x3",
+     "text": "“稳住心神。”师父白鹤真人的声音在他识海中响起，“筑基之时，最忌心浮气躁。”"
+    },
+    {
+     "id": "x4",
+     "text": "沈砚咬紧牙关，将最后一缕灵气压入经脉。只听轰然一声，周身三丈之内的落叶尽数化为齑粉。"
+    },
+    {
+     "id": "x5",
+     "text": "他睁开眼，望着掌心微微发亮的金纹，低声道：“成了。”"
+    }
+   ],
+   "terms": [
+    {
+     "source": "青云宗",
+     "target_ru": "секта Цинъюнь",
+     "target_en": "Qingyun Sect"
+    },
+    {
+     "source": "筑基",
+     "target_ru": "Закладка Основания",
+     "target_en": "Foundation Establishment"
+    },
+    {
+     "source": "丹田",
+     "target_ru": "даньтянь",
+     "target_en": "dantian"
+    },
+    {
+     "source": "识海",
+     "target_ru": "море сознания",
+     "target_en": "sea of consciousness"
+    }
+   ],
+   "identity_lock": [
+    {
+     "block_id": "x2",
+     "surface": "沈砚",
+     "name_ru": "Шэнь Янь",
+     "name_en": "Shen Yan"
+    },
+    {
+     "block_id": "x3",
+     "surface": "白鹤真人",
+     "name_ru": "Истинный Бай Хэ",
+     "name_en": "True Master Baihe"
+    },
+    {
+     "block_id": "x4",
+     "surface": "沈砚",
+     "name_ru": "Шэнь Янь",
+     "name_en": "Shen Yan"
+    }
+   ]
+  },
+  {
+   "key": "xuanhuan",
+   "title": "Xuanhuan: bloodline awakening",
+   "genre": "xuanhuan",
+   "text_type": "narrative",
+   "segments": [
+    {
+     "id": "h1",
+     "text": "血月当空，苍梧城的城墙上站满了守卫。"
+    },
+    {
+     "id": "h2",
+     "text": "林寒握着那块祖传的玄铁令牌，只觉一股炽热的力量顺着手臂冲入心脉。他眼中金光一闪，背后竟浮现出一头远古凤凰的虚影。"
+    },
+    {
+     "id": "h3",
+     "text": "“凤血觉醒……”城主府的老供奉失声道，“此子竟是传说中的神凰血脉！”"
+    }
+   ],
+   "terms": [
+    {
+     "source": "苍梧城",
+     "target_ru": "город Цанъу",
+     "target_en": "Cangwu City"
+    },
+    {
+     "source": "玄铁令牌",
+     "target_ru": "жетон из тёмного железа",
+     "target_en": "dark-iron token"
+    },
+    {
+     "source": "神凰血脉",
+     "target_ru": "кровь Божественного Феникса",
+     "target_en": "Divine Phoenix bloodline"
+    }
+   ],
+   "identity_lock": [
+    {
+     "block_id": "h2",
+     "surface": "林寒",
+     "name_ru": "Линь Хань",
+     "name_en": "Lin Han"
+    }
+   ]
+  },
+  {
+   "key": "wuxia",
+   "title": "Wuxia: duel at the inn",
+   "genre": "wuxia",
+   "text_type": "dialogue",
+   "segments": [
+    {
+     "id": "w1",
+     "text": "雨夜，悦来客栈里只剩下一盏油灯。"
+    },
+    {
+     "id": "w2",
+     "text": "“阁下便是江湖人称‘一剑霜寒’的柳无痕？”黑衣人放下斗笠，手按刀柄。"
+    },
+    {
+     "id": "w3",
+     "text": "柳无痕慢慢斟了一杯酒：“名号是别人给的，剑是自己的。你若要试，便出刀吧。”"
+    },
+    {
+     "id": "w4",
+     "text": "话音未落，刀光已至。柳无痕身形微侧，剑未出鞘，只用剑鞘轻轻一点，那人手腕一麻，长刀当啷落地。"
+    }
+   ],
+   "terms": [
+    {
+     "source": "悦来客栈",
+     "target_ru": "постоялый двор «Юэлай»",
+     "target_en": "Yuelai Inn"
+    },
+    {
+     "source": "江湖",
+     "target_ru": "цзянху",
+     "target_en": "jianghu"
+    }
+   ],
+   "identity_lock": [
+    {
+     "block_id": "w2",
+     "surface": "柳无痕",
+     "name_ru": "Лю Ухэнь",
+     "name_en": "Liu Wuhen"
+    },
+    {
+     "block_id": "w3",
+     "surface": "柳无痕",
+     "name_ru": "Лю Ухэнь",
+     "name_en": "Liu Wuhen"
+    },
+    {
+     "block_id": "w4",
+     "surface": "柳无痕",
+     "name_ru": "Лю Ухэнь",
+     "name_en": "Liu Wuhen"
+    }
+   ]
+  },
+  {
+   "key": "historical_romance",
+   "title": "Historical romance: the palace garden",
+   "genre": "historical_romance",
+   "text_type": "dialogue",
+   "segments": [
+    {
+     "id": "r1",
+     "text": "春日的御花园里，海棠开得正盛。"
+    },
+    {
+     "id": "r2",
+     "text": "苏婉宁屈膝行礼：“臣女参见世子殿下。”"
+    },
+    {
+     "id": "r3",
+     "text": "萧景珩抬手虚扶，目光落在她鬓边的白玉簪上，淡淡道：“苏姑娘不必多礼。听闻令尊近日抱恙，可好些了？”"
+    },
+    {
+     "id": "r4",
+     "text": "她垂下眼帘，袖中的手指却悄悄攥紧——这句问候，分明是试探。"
+    }
+   ],
+   "terms": [
+    {
+     "source": "御花园",
+     "target_ru": "императорский сад",
+     "target_en": "Imperial Garden"
+    },
+    {
+     "source": "世子",
+     "target_ru": "наследник княжеского титула",
+     "target_en": "Heir Apparent of the prince"
+    }
+   ],
+   "identity_lock": [
+    {
+     "block_id": "r2",
+     "surface": "苏婉宁",
+     "name_ru": "Су Ваньнин",
+     "name_en": "Su Wanning"
+    },
+    {
+     "block_id": "r3",
+     "surface": "萧景珩",
+     "name_ru": "Сяо Цзинхэн",
+     "name_en": "Xiao Jingheng"
+    }
+   ]
+  },
+  {
+   "key": "modern_romance",
+   "title": "Modern romance: the late meeting",
+   "genre": "modern_romance",
+   "text_type": "dialogue",
+   "segments": [
+    {
+     "id": "m1",
+     "text": "晚上十点，写字楼里只剩下二十三层还亮着灯。"
+    },
+    {
+     "id": "m2",
+     "text": "“又加班？”陆时琛把一杯热拿铁放在她桌上，“方案明天再改也来得及。”"
+    },
+    {
+     "id": "m3",
+     "text": "许念抬头瞪了他一眼：“陆总，明天上午九点就要给客户看，您说来不来得及？”"
+    },
+    {
+     "id": "m4",
+     "text": "他低笑一声，拉过椅子坐下：“那我陪你。”"
+    }
+   ],
+   "terms": [],
+   "identity_lock": [
+    {
+     "block_id": "m2",
+     "surface": "陆时琛",
+     "name_ru": "Лу Шичэнь",
+     "name_en": "Lu Shichen"
+    },
+    {
+     "block_id": "m3",
+     "surface": "许念",
+     "name_ru": "Сюй Нянь",
+     "name_en": "Xu Nian"
+    }
+   ]
+  },
+  {
+   "key": "urban_fantasy",
+   "title": "Urban fantasy: the night shift",
+   "genre": "urban_fantasy",
+   "text_type": "narrative",
+   "segments": [
+    {
+     "id": "u1",
+     "text": "地铁末班车驶出隧道时，车厢里的灯忽明忽暗。"
+    },
+    {
+     "id": "u2",
+     "text": "周野摸出口袋里的铜钱，铜钱烫得惊人。他知道，第七节车厢里那个一直低着头的乘客，不是人。"
+    },
+    {
+     "id": "u3",
+     "text": "他给特别事务局发了一条短信：“二号线，疑似怨灵，请求支援。”"
+    }
+   ],
+   "terms": [
+    {
+     "source": "特别事务局",
+     "target_ru": "Бюро особых дел",
+     "target_en": "Bureau of Special Affairs"
+    },
+    {
+     "source": "怨灵",
+     "target_ru": "мстительный дух",
+     "target_en": "vengeful spirit"
+    }
+   ],
+   "identity_lock": [
+    {
+     "block_id": "u2",
+     "surface": "周野",
+     "name_ru": "Чжоу Е",
+     "name_en": "Zhou Ye"
+    }
+   ]
+  },
+  {
+   "key": "system",
+   "title": "System novel: the first quest",
+   "genre": "system",
+   "text_type": "narrative",
+   "segments": [
+    {
+     "id": "s1",
+     "text": "【叮！检测到宿主符合绑定条件，神级签到系统激活中……】"
+    },
+    {
+     "id": "s2",
+     "text": "【新手任务：在三日内击败一名炼气三层以上的对手。任务奖励：经验值五百点，随机功法一部。】"
+    },
+    {
+     "id": "s3",
+     "text": "赵小凡揉了揉眼睛，确定自己不是在做梦，忍不住笑出了声：“系统大哥，咱们先签个到行不行？”"
+    }
+   ],
+   "terms": [
+    {
+     "source": "签到系统",
+     "target_ru": "Система ежедневной отметки",
+     "target_en": "Sign-in System"
+    },
+    {
+     "source": "炼气",
+     "target_ru": "Очищение Ци",
+     "target_en": "Qi Refining"
+    },
+    {
+     "source": "宿主",
+     "target_ru": "носитель",
+     "target_en": "host"
+    }
+   ],
+   "identity_lock": [
+    {
+     "block_id": "s3",
+     "surface": "赵小凡",
+     "name_ru": "Чжао Сяофань",
+     "name_en": "Zhao Xiaofan"
+    }
+   ]
+  },
+  {
+   "key": "dialogue",
+   "title": "Dialogue: a family quarrel",
+   "genre": "historical_romance",
+   "text_type": "dialogue",
+   "segments": [
+    {
+     "id": "d1",
+     "text": "“你给我站住！”"
+    },
+    {
+     "id": "d2",
+     "text": "“娘，我不过是去城外送了趟药。”"
+    },
+    {
+     "id": "d3",
+     "text": "“送药？送到半夜才回来？你当我是三岁小孩？”"
+    },
+    {
+     "id": "d4",
+     "text": "“……下次不敢了。”"
+    },
+    {
+     "id": "d5",
+     "text": "“还有下次？”"
+    }
+   ],
+   "terms": [],
+   "identity_lock": []
+  },
+  {
+   "key": "description",
+   "title": "Complex description: the mountain at dawn",
+   "genre": "xianxia",
+   "text_type": "description",
+   "segments": [
+    {
+     "id": "e1",
+     "text": "晨光初破，群峰如黛，层层叠叠地隐没在乳白色的云海里。山腰处的古松斜倚绝壁，枝干虬结，似一条盘踞千年的苍龙；松针上凝着的露水被风一吹，簌簌落下，在半空中碎成一片细碎的金光。"
+    },
+    {
+     "id": "e2",
+     "text": "更远处，一道飞瀑自九天垂落，水声如雷，激起的水雾在朝阳下映出一弯淡淡的彩虹，又被山风轻轻揉散。"
+    }
+   ],
+   "terms": [],
+   "identity_lock": []
+  },
+  {
+   "key": "idioms",
+   "title": "Cultural idioms and allusions",
+   "genre": "historical_romance",
+   "text_type": "idioms",
+   "segments": [
+    {
+     "id": "i1",
+     "text": "他这番话说得冠冕堂皇，实则是醉翁之意不在酒。"
+    },
+    {
+     "id": "i2",
+     "text": "众人都劝她见好就收，她却偏要破釜沉舟，赌上全部身家。"
+    },
+    {
+     "id": "i3",
+     "text": "老掌柜叹道：“塞翁失马，焉知非福。今日之辱，未必不是来日之幸。”"
+    }
+   ],
+   "terms": [],
+   "identity_lock": []
+  },
+  {
+   "key": "ensemble",
+   "title": "Ensemble scene: the sect council",
+   "genre": "xianxia",
+   "text_type": "ensemble",
+   "segments": [
+    {
+     "id": "n1",
+     "text": "议事殿内，五峰峰主分列两侧。"
+    },
+    {
+     "id": "n2",
+     "text": "天剑峰峰主秦烈率先开口：“魔渊封印松动，玄冥宗的人已在落霞谷出没。”"
+    },
+    {
+     "id": "n3",
+     "text": "丹霞峰的柳如烟皱眉道：“落霞谷离我宗的灵药园不过百里。若玄冥宗夺了九转还魂草，后果不堪设想。”"
+    },
+    {
+     "id": "n4",
+     "text": "掌门云渺真人沉吟片刻，看向一直沉默的沈砚：“你刚刚筑基，可愿随秦峰主走一趟？”"
+    },
+    {
+     "id": "n5",
+     "text": "沈砚起身抱拳：“弟子愿往。”"
+    }
+   ],
+   "terms": [
+    {
+     "source": "天剑峰",
+     "target_ru": "пик Небесного Меча",
+     "target_en": "Heavenly Sword Peak"
+    },
+    {
+     "source": "丹霞峰",
+     "target_ru": "пик Алой Зари",
+     "target_en": "Crimson Dawn Peak"
+    },
+    {
+     "source": "玄冥宗",
+     "target_ru": "секта Сюаньмин",
+     "target_en": "Xuanming Sect"
+    },
+    {
+     "source": "落霞谷",
+     "target_ru": "долина Лося",
+     "target_en": "Luoxia Valley"
+    },
+    {
+     "source": "九转还魂草",
+     "target_ru": "трава Девяти Возвращений Души",
+     "target_en": "Nine-Turn Soul-Returning Herb"
+    },
+    {
+     "source": "筑基",
+     "target_ru": "Закладка Основания",
+     "target_en": "Foundation Establishment"
+    }
+   ],
+   "identity_lock": [
+    {
+     "block_id": "n2",
+     "surface": "秦烈",
+     "name_ru": "Цинь Ле",
+     "name_en": "Qin Lie"
+    },
+    {
+     "block_id": "n3",
+     "surface": "柳如烟",
+     "name_ru": "Лю Жуянь",
+     "name_en": "Liu Ruyan"
+    },
+    {
+     "block_id": "n4",
+     "surface": "云渺真人",
+     "name_ru": "Истинный Юньмяо",
+     "name_en": "True Master Yunmiao"
+    },
+    {
+     "block_id": "n4",
+     "surface": "沈砚",
+     "name_ru": "Шэнь Янь",
+     "name_en": "Shen Yan"
+    },
+    {
+     "block_id": "n5",
+     "surface": "沈砚",
+     "name_ru": "Шэнь Янь",
+     "name_en": "Shen Yan"
+    }
+   ]
+  }
+ ]
+}
