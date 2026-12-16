@@ -8,8 +8,8 @@ without the owner's separate consent.
 
 | Stage | Content | State |
 |---|---|---|
-| 1. Registry | model types GENERAL_LLM / MACHINE_TRANSLATION, dynamic family table, provider presets (OpenRouter, custom, self-hosted, direct vendor APIs), Hy-MT specs and official templates (migration 0020) | Done; preliminary acceptance 2026-12-16; final acceptance after push + CI |
-| 2. Model Capability Registry + Translation Adapter (LITERARY) | see below | Not started (waits for final acceptance of stage 1) |
+| 1. Registry | model types GENERAL_LLM / MACHINE_TRANSLATION, dynamic family table, provider presets (OpenRouter, custom, self-hosted, direct vendor APIs), Hy-MT specs and official templates (migration 0020) | Accepted 2026-12-16 |
+| 2. Model Capability Registry + Translation Adapter (LITERARY) | see below | In progress (approved 2026-12-16 09:37 UTC) |
 | 3. Translation Lab | resumes paused phase C (branch `wip/phase-c-translation-lab`, migration renumbered after the stage 2 one) | Not started |
 | 4. Self-hosted GPU endpoints | architecture only: endpoint registration in the admin, GPU-hour / processing / idle accounting, cost per chapter | Not started |
 | 5. Live import and estimate | Atlas Cloud and OpenRouter lists, current prices, budget estimate for paid tests | Free list reads allowed 2026-12-16; paid tests need approval |
