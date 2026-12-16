@@ -694,8 +694,8 @@ judges, genre ratings and per-language/genre production profiles. Owner change o
 
 | Stage | Content | State |
 |---|---|---|
-| 1. Registry | model types, dynamic families, presets (OpenRouter, custom, self-hosted, direct vendor APIs), Hy-MT specs and official templates | **Done, awaiting acceptance** |
-| 2. Specialized MT adapter | official templates per version, terminology, context, style, formatted/delimiters, token-aware chunking with block ids, work memory + Character Identity Lock, assembly, completeness, context overflow / truncated answer | Not started |
+| 1. Registry | model types, dynamic families, presets (OpenRouter, custom, self-hosted, direct vendor APIs), Hy-MT specs and official templates | **Done; preliminary acceptance 2026-12-16 09:18 UTC; final after push + CI** |
+| 2. Model Capability Registry + specialized MT adapter (LITERARY domain profile) | capabilities per model version and endpoint (confirmed / declared / unverified), official templates per version, terminology, context, style, formatted/delimiters, token-aware chunking with block ids, work memory + Character Identity Lock, assembly, completeness, context overflow / truncated answer | Not started |
 | 3. Translation Lab | resumes paused phase C (branch `wip/phase-c-translation-lab`, its migration becomes 0021): single models and chains (analysis → translation → literary edit → QA), RU and EN separately, blind comparison, several AI judges + editor score, stage costs incl. reasoning/cache/retries, omissions, terminology errors, refusals, speed, genre ratings, best profiles per language and genre | Not started |
 | 4. Self-hosted endpoints | own GPU endpoint in the admin, GPU-hour / processing / idle accounting, cost per chapter (endpoints with auth `none`, GPU-hour pricing instead of per-token) | Not started |
 | 5. Live import and estimate | import from Atlas Cloud and OpenRouter, current prices, budget estimate for paid tests, owner approval | Needs the owner: hosts and key |
@@ -728,11 +728,15 @@ judges, genre ratings and per-language/genre production profiles. Owner change o
   `GET /api/ai/mt-specs`; models carry model_type, spec_key, prompt_template_set; `/api/ai/meta` lists model types.
   CLI: `seed-model-families`, `ai-add-provider --preset openrouter`; `ai-remote-models` shows max output and MT.
   Admin /ai: family table (add, enable/disable, reclassify), model type column and selector, MT badge.
-- Not verified here: OpenRouter and Atlas Cloud live lists (both hosts are blocked from the build sandbox).
-  OpenRouter web pages (stored copies, 2026-11-27..12-07) show `tencent/hy-mt2-1.8b` $0.044 / $0.177,
-  `tencent/hy-mt2-7b` and `tencent/hy-mt2-30b-a3b` $0.074 / $0.295 per 1M tokens, 8K context, served only by
-  Tencent Cloud; dated variants `...-20260521` also listed. Prices go into the registry only from the API at
-  import. Hy-MT3 and HY-MT1.5 were not found on OpenRouter: they are planned for self-hosted endpoints.
+- Live lists read 2026-12-16 (free, no inference; hosts allowed by the owner): OpenRouter confirms
+  `tencent/hy-mt2-1.8b` $0.044 / $0.177, `tencent/hy-mt2-7b` and `tencent/hy-mt2-30b-a3b` $0.074 / $0.295 per 1M
+  tokens, context 8192, max output 4096; OpenRouter accepts only max_tokens, stop, temperature (+ response_format /
+  structured_outputs on 7B and 30B) for them, not top_p / top_k / repetition_penalty. Atlas Cloud has no Hy-MT model
+  (only Tencent general models hy3 / hy4). Hy-MT1.5 and Hy-MT3 are on neither gateway: self-hosted only.
+- Owner's additional requirements (Model Capability Registry, Domain Profiles, adapter, Lab comparisons, GPU) are
+  recorded in `docs/TRANSLATION_ROADMAP.md`.
+- Push of commit 46bc1f9 refused by GitHub (403, Claude GitHub App access); bundle and patch in the project folder
+  `Qivara Factory/hy-mt/`. CI not run yet.
 - Tests: tests/test_model_families_mt.py (families as data and admin-extensible, spec facts and templates,
   OpenRouter import of the three Hy-MT2 ids as MT with prices converted per 1M, MT guard with no ledger row,
   API, presets, route refusal). Full suite: 274 passed, 1 skipped; ruff clean; alembic 0020 up / down / up and
