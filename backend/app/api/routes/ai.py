@@ -283,6 +283,9 @@ def create_model(body: ModelIn, actor: Actor = Depends(admin), db: Session = Dep
     db.add(m)
     db.flush()
     registry.record_price(db, m, "manual", actor.label)
+    from app.services.translation.engine import capabilities
+
+    capabilities.seed_from_sources(db, m, None, by=actor.label or "admin")
     audit.record(db, actor, "ai.model_created", "ai_model", m.id, {"model": m.model_name})
     db.commit()
     return model_out(m)

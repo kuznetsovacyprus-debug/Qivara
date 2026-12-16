@@ -296,6 +296,7 @@ def _run(req: AIRequest, snapshot: list, route_params: dict, route_max, prompt_v
     req_hash = hashlib.sha256(json.dumps([req.system, [m.content for m in req.messages], req.inputs],
                                          ensure_ascii=False).encode()).hexdigest()
     errors: list[str] = []
+    etypes: list[str] = []  # error class per failed model (e.g. context_overflow), for callers that can react
     spent = Decimal(0)  # paid calls that produced nothing usable (empty output), reported with the failure
     spent_tokens = {"input": 0, "output": 0}
     max_retries = int(_setting("ai_max_retries") or 0)
@@ -418,6 +419,7 @@ def _run(req: AIRequest, snapshot: list, route_params: dict, route_max, prompt_v
                     attempt += 1
                     continue
                 errors.append(f"{label}: {e.code}" + (f" ({etype})" if etype != e.code else ""))
+                etypes.append(etype)
                 if idx + 1 < len(snapshot):
                     event("fallback", f"{label} failed ({e.code}); next model in the route", severity="warning",
                           req=req, provider=cfg.name, model=model_name, ledger_id=ledger.id)
@@ -457,7 +459,8 @@ def _run(req: AIRequest, snapshot: list, route_params: dict, route_max, prompt_v
     raise ProviderError("All models for route failed: " + "; ".join(errors),
                         code="all_providers_failed" if not all("disabled" in e for e in errors) else "ai_live_calls_disabled",
                         retryable=any("http_" in e or "connect_failed" in e or "circuit open" in e for e in errors),
-                        details={"spent_cost": str(spent), "spent_tokens": spent_tokens})
+                        details={"spent_cost": str(spent), "spent_tokens": spent_tokens, "error_types": etypes,
+                                 **({"error_type": etypes[0]} if etypes and len(set(etypes)) == 1 else {})})
 
 
 __all__ = ["complete", "complete_with_model", "controls", "event", "BudgetExceeded", "LiveCallsDisabled", "AIHeld"]

@@ -694,9 +694,9 @@ judges, genre ratings and per-language/genre production profiles. Owner change o
 
 | Stage | Content | State |
 |---|---|---|
-| 1. Registry | model types, dynamic families, presets (OpenRouter, custom, self-hosted, direct vendor APIs), Hy-MT specs and official templates | ****Accepted 2026-12-16 09:37 UTC** (see ACCEPTANCE.md) |
-| 2. Model Capability Registry + Translation Adapter (LITERARY domain profile), started 2026-12-16 with owner approval | capabilities per model version and endpoint (confirmed / declared / unverified), official templates per version, terminology, context, style, formatted/delimiters, token-aware chunking with block ids, work memory + Character Identity Lock, assembly, completeness, context overflow / truncated answer | Not started |
-| 3. Translation Lab | resumes paused phase C (branch `wip/phase-c-translation-lab`, its migration becomes 0021): single models and chains (analysis → translation → literary edit → QA), RU and EN separately, blind comparison, several AI judges + editor score, stage costs incl. reasoning/cache/retries, omissions, terminology errors, refusals, speed, genre ratings, best profiles per language and genre | Not started |
+| 1. Registry | model types, dynamic families, presets (OpenRouter, custom, self-hosted, direct vendor APIs), Hy-MT specs and official templates | **Accepted 2026-12-16 09:37 UTC** (see ACCEPTANCE.md) |
+| 2. Model Capability Registry + Translation Adapter (LITERARY domain profile), started 2026-12-16 with owner approval | capabilities per model version and endpoint (confirmed / declared / unverified), official templates per version, terminology, context, style, formatted/delimiters, token-aware chunking with block ids, work memory + Character Identity Lock, assembly, completeness, context overflow / truncated answer | Done, awaiting owner acceptance (not deployed) |
+| 3. Translation Lab | resumes paused phase C (branch `wip/phase-c-translation-lab`, its migration becomes 0022): single models and chains (analysis → translation → literary edit → QA), RU and EN separately, blind comparison, several AI judges + editor score, stage costs incl. reasoning/cache/retries, omissions, terminology errors, refusals, speed, genre ratings, best profiles per language and genre | Not started |
 | 4. Self-hosted endpoints | own GPU endpoint in the admin, GPU-hour / processing / idle accounting, cost per chapter (endpoints with auth `none`, GPU-hour pricing instead of per-token) | Not started |
 | 5. Live import and estimate | import from Atlas Cloud and OpenRouter, current prices, budget estimate for paid tests, owner approval | Needs the owner: hosts and key |
 
@@ -746,3 +746,52 @@ judges, genre ratings and per-language/genre production profiles. Owner change o
   API, presets, route refusal). Full suite: 274 passed, 1 skipped; ruff clean; alembic 0020 up / down / up and
   `alembic check` clean; frontend `tsc` and `next build` pass. No paid calls; kill switch, budgets, price history,
   ledger, audit log and retry tracking untouched.
+
+**Stage 2 — done, awaiting owner acceptance (not deployed).** Migration 0021. Code in
+`backend/app/services/translation/engine/`; all tests on mock endpoints, no paid inference, no GPU, no deploy.
+- Model Capability Registry (`ai_model_capabilities`): one row per model (= model version on one endpoint) and
+  capability key: languages, context window, max output, terminology, glossary, context, formatting preservation,
+  system prompt, structured output, batch, streaming, reasoning, embedding, deployment type, license, commercial use,
+  data retention, supported sampling params. Status confirmed / declared / unverified, plus source, check date,
+  note, who set it. Seeded on import: the provider's own list -> confirmed (context, max output, supported params);
+  Hy-MT spec -> declared; nothing known -> unverified. A weaker source never overwrites a stronger one; admin edits
+  via API are audited. Limits are per model row: Hy-MT2 8192/4096 are NOT copied to HY-MT1.5 (stays unverified).
+- Universal adapter interface (`adapters.py`, version ta-1) with two implementations:
+  MachineTranslationAdapter (official Hy-MT templates per version 1.5 / 2 / 3, modes default / terminology / context,
+  Chinese instructions for ZH source, no system prompt, only endpoint-supported sampling params sent, dropped ones
+  recorded) and GeneralLLMAdapter (existing block-id JSON contract from the chapter pipeline). The router lets an
+  MT model through only for `adapter = "mt"`.
+- Segmentation and chunking (`segments.py`): paragraphs, dialogues, headings, separators and blank lines keep their
+  ids; chunk budget from the smallest context window / max output among the job's models, the template overhead,
+  glossary + context size and expected output length per language (RU x2.0, EN x1.6 of source tokens) with a 15 %
+  margin; long segments split by sentence, then clause, ids `p7#1`, `p7#1.2`; assembly restores order and structure.
+- Direct independent ZH->RU and ZH->EN jobs (`translation_jobs`, `translation_chunks`): each chunk is committed
+  (checkpoint); context overflow or truncated answer -> chunk split and retried; structure mismatch -> segment by
+  segment; failing segments retried alone; then fallback to the next model (e.g. Hy-MT -> general LLM); unrecoverable
+  segments marked, job ends `review_required`, never silently dropped.
+- Quality detectors (`quality.py`, reusing pipeline checks): missing segment, untranslated Chinese, repetition,
+  duplicate of previous segment, commentary, abnormal length, lost dialogue marker, structure mismatch, truncation.
+- Integration without duplication: every call goes through `router.complete_with_model` -> usage ledger, budgets,
+  price history, retries, circuits, kill switch / pause, audit log. A held job keeps finished chunks and resumes
+  without paying for them again.
+- Raw MT output stays in `translation_jobs.output` (with attempts per chunk); `save-draft` copies it into the
+  chapter as a separate `draft` revision only if the source revision is unchanged; it never replaces the edited
+  literary version or changes chapter status.
+- Reproducibility: frozen job config (models, endpoints, adapter + template version, params sent, domain profile,
+  glossary and context with SHA-256, source revision + SHA-256) with config hash; per attempt: request hash,
+  ledger id, tokens, cost, stop reason, latency.
+- Domain profiles (`domain.py`): only LITERARY implemented; the other seven names exist and refuse with
+  "on the roadmap". Chapter jobs take identity-lock terms, gender notes and the analysis context of Story
+  Intelligence (chapter must be analyzed).
+- Translation Lab data: each job stores per-model per-chunk results, costs, tokens, latency and findings, ready for
+  stage 3 comparisons.
+- API: `GET /api/ai/capability-keys`, `GET/PUT /api/ai/models/{id}/capabilities[/{key}]`,
+  `POST .../capabilities/seed`, `GET /api/translation-engine/domains`, `POST/GET /api/translation-engine/jobs`,
+  `GET .../jobs/{id}`, `POST .../jobs/{id}/run` (Celery job `translation.engine_job`), `POST .../jobs/{id}/save-draft`.
+- Tests: tests/test_translation_engine.py (18). Full suite 292 passed, 1 skipped (same file-dependent test);
+  ruff clean; alembic 0021 up / down / up and `alembic check` clean. Frontend unchanged.
+- Known limits: terminology + context in one Hy-MT prompt is not an official template, so off by default; delimiter
+  /formatted modes not used yet (structure kept by paragraph splitting); OpenRouter accepts only temperature for
+  Hy-MT; self-hosted endpoints with no API key and GPU-hour costs come in stage 4; output ratios are estimates to be
+  calibrated in the Lab; the engine is not yet wired into the automatic chapter pipeline (manual/API jobs only);
+  no admin page yet (API only).
