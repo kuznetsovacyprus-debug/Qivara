@@ -682,3 +682,63 @@ approved by the owner 2026-12-11 21:06 UTC. Owner rule: all new models are conne
     pause/resume, timeout not repeated, backoff, circuits, cache, scopes, Qwen and DeepSeek from the catalog on
     mock answers); 270 passed, 1 skipped. Not deployed; no paid calls.
 - Next: phase C, Qivara Translation Lab.
+
+## HY-MT and model families: Model Registry and Translation Lab extension (2026-12-16, owner request)
+
+Two owner requests of 2026-12-16, folded into one plan, one stage at a time, each with acceptance:
+(1) Tencent Hy-MT machine-translation models, OpenRouter, custom and self-hosted endpoints, specialized MT adapter;
+(2) dynamic registry for 15 families (Qwen, DeepSeek, Kimi/Moonshot, GLM/Zhipu, MiniMax, Doubao/Seed, Hunyuan,
+ERNIE, StepFun, Mistral, GPT, Claude, Gemini, plus MiMo and Hy-MT), chain comparison, blind review, several AI
+judges, genre ratings and per-language/genre production profiles. Owner change of 2026-12-11 rule: OpenRouter
+(key `OPENROUTER_API_KEY`) is now allowed alongside Atlas Cloud.
+
+| Stage | Content | State |
+|---|---|---|
+| 1. Registry | model types, dynamic families, presets (OpenRouter, custom, self-hosted, direct vendor APIs), Hy-MT specs and official templates | **Done; preliminary acceptance 2026-12-16 09:18 UTC; final after push + CI** |
+| 2. Model Capability Registry + specialized MT adapter (LITERARY domain profile) | capabilities per model version and endpoint (confirmed / declared / unverified), official templates per version, terminology, context, style, formatted/delimiters, token-aware chunking with block ids, work memory + Character Identity Lock, assembly, completeness, context overflow / truncated answer | Not started |
+| 3. Translation Lab | resumes paused phase C (branch `wip/phase-c-translation-lab`, its migration becomes 0021): single models and chains (analysis → translation → literary edit → QA), RU and EN separately, blind comparison, several AI judges + editor score, stage costs incl. reasoning/cache/retries, omissions, terminology errors, refusals, speed, genre ratings, best profiles per language and genre | Not started |
+| 4. Self-hosted endpoints | own GPU endpoint in the admin, GPU-hour / processing / idle accounting, cost per chapter (endpoints with auth `none`, GPU-hour pricing instead of per-token) | Not started |
+| 5. Live import and estimate | import from Atlas Cloud and OpenRouter, current prices, budget estimate for paid tests, owner approval | Needs the owner: hosts and key |
+
+**Stage 1 — done (not deployed).** Migration 0020:
+- `ai_models.model_type` (`general_llm` | `machine_translation` | `embedding` | `image_generation`, default
+  general_llm), `spec_key`, `prompt_template_set`. Existing models keep general_llm.
+- `ai_model_families`: key, title, vendor, patterns, mt_patterns, position, docs_url, direct_api, enabled, source,
+  note. Seeded from `backend/data/ai_model_families.json` on first read (or `python -m app.cli seed-model-families`),
+  then edited in the admin; re-seeding never overwrites admin edits. Detection uses the provider's own id/name only;
+  no family match = family empty, set by a person. `mt_patterns` mark dedicated MT models (Hy-MT, Qwen-MT,
+  Doubao Seed-Translation).
+- `backend/data/mt_model_specs.json`: official facts read from Tencent's repositories (Hy-MT @13c207d,
+  Hy-MT2 @b3e25e3, Hy-MT3 @b163a1f): models HY-MT1.5 1.8B/7B, Hy-MT2 and Hy-MT3 1.8B/7B/30B-A3B; max context
+  8192 (Hy-MT2/3; not stated for 1.5), max_tokens 4096, recommended sampling (1.8B/7B: temperature 0.7, top_p 0.6,
+  top_k 20, repetition_penalty 1.05; 30B-A3B: 0.7 / 1.0 / -1 / 1.0), no system prompt, and the verbatim official
+  prompt templates per version (ZH and EN instructions: default, terminology, style, personalization,
+  delimiters, background context; HY-MT1.5: default, terminology, contextual, formatted `<sn>` tags).
+- Import (`registry.import_models`, catalog seed, manual model creation) sets family and type; a matching spec sets
+  `spec_key`, `prompt_template_set` and fills context / max output only where the provider publishes none.
+  Provider lists show family and an MT badge.
+- MT guard: a MACHINE_TRANSLATION model is never called with our long LLM prompts. Task routes refuse it (API 400,
+  hidden in the admin route form); the router skips it unless the request comes from the MT adapter
+  (`AIRequest.adapter = "mt"`, stage 2) and records an `mt_guard` event. No ledger row, nothing billed.
+- Presets: OpenRouter (`https://openrouter.ai/api/v1`, `OPENROUTER_API_KEY`, public list with prices),
+  custom OpenAI-compatible, self-hosted GPU endpoint (registration only; nothing rented or deployed), and direct
+  vendor APIs generated from the family registry (base URL and key variable per vendor; to be confirmed by the
+  free connection check before use; MiMo has no base URL yet).
+- API: `GET/POST /api/ai/families`, `PATCH /api/ai/families/{id}`, `POST /api/ai/families/reclassify`,
+  `GET /api/ai/mt-specs`; models carry model_type, spec_key, prompt_template_set; `/api/ai/meta` lists model types.
+  CLI: `seed-model-families`, `ai-add-provider --preset openrouter`; `ai-remote-models` shows max output and MT.
+  Admin /ai: family table (add, enable/disable, reclassify), model type column and selector, MT badge.
+- Live lists read 2026-12-16 (free, no inference; hosts allowed by the owner): OpenRouter confirms
+  `tencent/hy-mt2-1.8b` $0.044 / $0.177, `tencent/hy-mt2-7b` and `tencent/hy-mt2-30b-a3b` $0.074 / $0.295 per 1M
+  tokens, context 8192, max output 4096; OpenRouter accepts only max_tokens, stop, temperature (+ response_format /
+  structured_outputs on 7B and 30B) for them, not top_p / top_k / repetition_penalty. Atlas Cloud has no Hy-MT model
+  (only Tencent general models hy3 / hy4). Hy-MT1.5 and Hy-MT3 are on neither gateway: self-hosted only.
+- Owner's additional requirements (Model Capability Registry, Domain Profiles, adapter, Lab comparisons, GPU) are
+  recorded in `docs/TRANSLATION_ROADMAP.md`.
+- Push of commit 46bc1f9 refused by GitHub (403, Claude GitHub App access); bundle and patch in the project folder
+  `Qivara Factory/hy-mt/`. CI not run yet.
+- Tests: tests/test_model_families_mt.py (families as data and admin-extensible, spec facts and templates,
+  OpenRouter import of the three Hy-MT2 ids as MT with prices converted per 1M, MT guard with no ledger row,
+  API, presets, route refusal). Full suite: 274 passed, 1 skipped; ruff clean; alembic 0020 up / down / up and
+  `alembic check` clean; frontend `tsc` and `next build` pass. No paid calls; kill switch, budgets, price history,
+  ledger, audit log and retry tracking untouched.

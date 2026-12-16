@@ -108,7 +108,7 @@ def _snap(db, m: AIModel, p: AIProvider) -> dict:
             "preason": m.reasoning_price_per_mtok, "mmax": m.max_output_tokens,
             "mparams": dict(m.default_params or {}), "is_mock": p.is_mock or p.kind == "mock", "cfg": _cfg(p),
             "kind": p.kind, "rules": dict(m.price_rules or {}), "rparams": dict(m.reasoning_params or {}),
-            "price_id": pr.id if pr else None, "provider": p.name}
+            "price_id": pr.id if pr else None, "provider": p.name, "mtype": m.model_type or "general_llm"}
 
 
 def complete_with_model(model_id, req: AIRequest, purpose: str = "benchmark") -> AIResponse:
@@ -303,6 +303,12 @@ def _run(req: AIRequest, snapshot: list, route_params: dict, route_max, prompt_v
     for idx, snap in enumerate(snapshot):
         cfg, model_name, is_mock, rules, rp = snap["cfg"], snap["model_name"], snap["is_mock"], snap["rules"], snap["rparams"]
         label = f"{cfg.name}/{model_name}"
+        if snap["mtype"] == "machine_translation" and req.adapter != "mt":
+            # a dedicated MT model takes only its authors' prompt templates, never our long LLM prompts
+            errors.append(f"{label}: machine-translation model, callable only through the specialized MT adapter")
+            event("mt_guard", "machine-translation model skipped: request did not come from the MT adapter",
+                  severity="warning", req=req, provider=cfg.name, model=model_name)
+            continue
         if not is_mock and not get_settings().ai_live_calls_enabled:
             errors.append(f"{label}: live calls disabled")
             continue

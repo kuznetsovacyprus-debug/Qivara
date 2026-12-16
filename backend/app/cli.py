@@ -268,6 +268,9 @@ def main(argv=None) -> int:
     sub.add_parser("seed-candidates")
     sub.add_parser("seed-priority-novels")
     sub.add_parser("seed-ai-catalog")
+    sub.add_parser("seed-model-families", help="add model families missing from the registry (keeps admin edits)")
+    adp = sub.add_parser("ai-add-provider", help="register a provider from a preset (no key printed, nothing called)")
+    adp.add_argument("--preset", required=True, help="openrouter | atlas_cloud | direct:<family>")
     sub.add_parser("ai-check")
     rm = sub.add_parser("ai-remote-models", help="free: list a provider's models with prices (default Atlas Cloud)")
     rm.add_argument("--provider", default="Atlas Cloud")
@@ -338,6 +341,14 @@ def main(argv=None) -> int:
 
         with session_scope() as db:
             print(catalog.seed_catalog(db))
+    elif a.cmd == "seed-model-families":
+        from app.services.ai import families
+
+        with session_scope() as db:
+            print(families.seed_families(db))
+            print(families.reclassify(db))
+    elif a.cmd == "ai-add-provider":
+        return ai_add_provider(a.preset)
     elif a.cmd == "ai-check":
         ai_check()
     elif a.cmd in ("ai-remote-models", "ai-import-models"):
@@ -466,13 +477,35 @@ def ai_registry_cmd(a) -> int:
                     price = (f"in {m['input_price_per_million']} out {m['output_price_per_million']} USD/1M"
                              if m["priced"] else "NO PRICE")
                     reg = "in registry" + (" (enabled)" if m["enabled"] else " (disabled)") if m["in_registry"] else ""
-                    print(f"  {m['external_model_id']:<48} {price:<34} ctx {m['context_window'] or '-':<8} {reg}")
+                    mt = " MT" if m.get("model_type") == "machine_translation" else ""
+                    print(f"  {m['external_model_id']:<48} {price:<34} ctx {m['context_window'] or '-':<8} "
+                          f"out {m['max_output_tokens'] or '-':<7}{mt} {reg}")
             else:
                 rep = registry.import_models(db, p, a.ids.split(","), by="cli")
                 print(json.dumps(rep, ensure_ascii=False, indent=1))
         except FactoryError as e:
             print(f"{p.name}: {e.code}: {str(e)[:300]}")
             return 1
+    return 0
+
+
+def ai_add_provider(preset: str) -> int:
+    from sqlalchemy import select
+
+    from app.models import AIProvider
+    from app.services.ai import registry
+
+    with session_scope() as db:
+        pr = {p["key"]: p for p in registry.PRESETS + registry.direct_presets(db)}.get(preset)
+        if pr is None or not pr["name"] or not pr["base_url"]:
+            print(f"preset '{preset}' unknown or needs a name/base URL: add it in the admin instead")
+            return 2
+        if db.scalar(select(AIProvider).where(AIProvider.name == pr["name"])):
+            print(f"provider '{pr['name']}' already registered")
+            return 0
+        db.add(AIProvider(name=pr["name"], kind=pr["kind"], base_url=pr["base_url"], api_key_env=pr["api_key_env"] or None,
+                          enabled=True, is_mock=False, extra=pr.get("extra") or {}, auth_type=pr.get("auth_type", "bearer")))
+        print(f"provider '{pr['name']}' registered; key read from env {pr['api_key_env'] or '-'}")
     return 0
 
 

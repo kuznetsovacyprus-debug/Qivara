@@ -26,6 +26,7 @@ class AIRequest:
     inputs: list[str] = field(default_factory=list)  # embed: texts; image: one prompt per image
     image_size: str | None = None  # image: e.g. "1536x1024"
     use_cache: bool = True  # an identical settled request may be answered from the response cache
+    adapter: str | None = None  # "mt": built by the specialized MT adapter (official templates); else general LLM
 
 
 @dataclass

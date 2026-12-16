@@ -30,13 +30,42 @@ function ProviderModels({ providers, onDone }: { providers: any[]; onDone: () =>
       <Err e={err} />
       {rep && <pre>{JSON.stringify(rep, null, 1)}</pre>}
       {list && <><div className="muted">{list.connection_status} · {list.remote_model_count} · {list.price_source}</div>
-        <table><thead><tr><th></th><th>model id</th><th>in / cached / out USD per 1M</th><th>context / max out</th><th>registry</th></tr></thead>
+        <table><thead><tr><th></th><th>model id</th><th>in / cached / out USD per 1M</th><th>context / max out</th><th>family / type</th><th>registry</th></tr></thead>
           <tbody>{list.models.map((m: any) => <tr key={m.external_model_id}>
             <td><input type="checkbox" disabled={m.in_registry} checked={sel.includes(m.external_model_id)} onChange={(e) => setSel(e.target.checked ? [...sel, m.external_model_id] : sel.filter((x) => x !== m.external_model_id))} /></td>
             <td className="mono">{m.external_model_id}<div className="muted">{m.display_name}</div></td>
             <td>{m.priced ? `${m.input_price_per_million} / ${m.cached_input_price ?? "—"} / ${m.output_price_per_million}` : <Badge v="no price" />}</td>
             <td>{m.context_window ?? "—"} / {m.max_output_tokens ?? "—"}</td>
+            <td>{m.family ?? "—"} {m.model_type === "machine_translation" && <Badge v="MT" />}</td>
             <td>{m.in_registry ? <Badge v={m.enabled ? "enabled" : "disabled"} /> : "—"}</td></tr>)}</tbody></table></>}
+    </div>
+  );
+}
+
+function Families({ onDone }: { onDone: () => void }) {
+  const { t } = useT();
+  const { data: fams, reload } = useApi<any[]>("/api/ai/families");
+  const [f, setF] = useState<any>({ key: "", title: "", vendor: "", patterns: "", mt_patterns: "" });
+  const [err, setErr] = useState<string | null>(null);
+  const [rep, setRep] = useState<any>(null);
+  const run = async (fn: () => Promise<void>) => { setErr(null); try { await fn(); } catch (e) { setErr((e as Error).message); } };
+  const list = (s: string) => s.split(",").map((x) => x.trim()).filter(Boolean);
+  return (
+    <div className="panel">
+      <h3>{t("fam_title")}</h3>
+      <div className="muted">{t("fam_note")}</div>
+      <Err e={err} />
+      <table><thead><tr><th>key</th><th>title / vendor</th><th>patterns</th><th>MT patterns</th><th>models</th><th>direct API</th><th></th></tr></thead>
+        <tbody>{fams?.map((x) => <tr key={x.id}><td className="mono">{x.key}</td><td>{x.title}<div className="muted">{x.vendor}</div></td>
+          <td className="mono">{x.patterns.join(", ")}</td><td className="mono">{x.mt_patterns.join(", ") || "—"}</td><td>{x.model_count}</td>
+          <td className="mono">{x.direct_api?.base_url || "—"}</td>
+          <td><button onClick={() => run(async () => { await api(`/api/ai/families/${x.id}`, { method: "PATCH", body: { enabled: !x.enabled } }); reload(); })}>{x.enabled ? "on" : "off"}</button></td></tr>)}</tbody></table>
+      <div className="form-grid">
+        {["key", "title", "vendor", "patterns", "mt_patterns"].map((k) => <div key={k}><label>{k}{k.includes("patterns") ? " (comma-separated)" : ""}</label><input value={f[k]} onChange={(e) => setF({ ...f, [k]: e.target.value })} /></div>)}
+        <div><button className="primary" disabled={!f.key || !f.title} onClick={() => run(async () => { await api("/api/ai/families", { body: { ...f, patterns: list(f.patterns), mt_patterns: list(f.mt_patterns) } }); setF({ key: "", title: "", vendor: "", patterns: "", mt_patterns: "" }); reload(); })}>{t("create")}</button></div>
+        <div><button onClick={() => run(async () => { setRep(await api("/api/ai/families/reclassify", { body: {} })); onDone(); reload(); })}>{t("fam_reclassify")}</button></div>
+      </div>
+      {rep && <pre>{JSON.stringify(rep, null, 1)}</pre>}
     </div>
   );
 }
@@ -80,15 +109,17 @@ export default function AI() {
       </div>
 
       {providers && <ProviderModels providers={providers} onDone={rm} />}
+      <Families onDone={rm} />
 
       <h2>{t("models")}</h2>
-      <table><thead><tr><th>Model</th><th>Provider</th><th>Price in / out per 1M tok</th><th>Context / max out</th><th>Params</th><th>Enabled</th></tr></thead>
-        <tbody>{models?.map((x) => <tr key={x.id}><td className="mono">{x.model_name}</td><td>{providers?.find((y) => y.id === x.provider_id)?.name}</td>
+      <table><thead><tr><th>Model</th><th>{t("model_type")}</th><th>Provider</th><th>Price in / out per 1M tok</th><th>Context / max out</th><th>Params</th><th>Enabled</th></tr></thead>
+        <tbody>{models?.map((x) => <tr key={x.id}><td className="mono">{x.model_name}<div className="muted">{x.model_family ?? ""}</div></td><td>{x.model_type === "machine_translation" ? <><Badge v="MT" /><div className="muted">{x.prompt_template_set}</div></> : x.model_type}</td><td>{providers?.find((y) => y.id === x.provider_id)?.name}</td>
           <td>{x.input_price_per_mtok} / {x.output_price_per_mtok} {x.currency}</td><td>{x.context_window} / {x.max_output_tokens}</td><td className="mono">{JSON.stringify(x.default_params)}</td>
           <td><button onClick={() => run(async () => { await api(`/api/ai/models/${x.id}`, { method: "PATCH", body: { enabled: !x.enabled } }); rm(); })}>{x.enabled ? "on" : "off"}</button>{x.availability_note && <div className="muted" style={{ maxWidth: 240 }}>{x.availability_note}</div>}</td></tr>)}</tbody></table>
       <div className="panel form-grid">
         <div><label>provider</label><select value={m.provider_id} onChange={(e) => setM({ ...m, provider_id: e.target.value })}><option value="">—</option>{providers?.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select></div>
         {["model_name", "currency", "input_price_per_mtok", "output_price_per_mtok", "context_window", "max_output_tokens"].map((k) => <div key={k}><label>{k}</label><input value={m[k]} onChange={(e) => setM({ ...m, [k]: e.target.value })} /></div>)}
+        <div><label>{t("model_type")}</label><select value={m.model_type ?? ""} onChange={(e) => setM({ ...m, model_type: e.target.value || undefined })}><option value="">auto</option>{(meta?.model_types ?? []).map((k: string) => <option key={k}>{k}</option>)}</select></div>
         <div><label>default_params (JSON)</label><input value={m.default_params} onChange={(e) => setM({ ...m, default_params: e.target.value })} /></div>
         <div><button className="primary" disabled={!m.provider_id || !m.model_name} onClick={() => run(async () => { await api("/api/ai/models", { body: { ...m, default_params: JSON.parse(m.default_params || "{}"), input_price_per_mtok: Number(m.input_price_per_mtok), output_price_per_mtok: Number(m.output_price_per_mtok), context_window: Number(m.context_window), max_output_tokens: Number(m.max_output_tokens) } }); rm(); })}>{t("create")}</button></div>
       </div>
@@ -101,8 +132,8 @@ export default function AI() {
       {test && <pre>{JSON.stringify(test, null, 2)}</pre>}
       <div className="panel form-grid">
         <div><label>task_type</label><select value={r.task_type} onChange={(e) => setR({ ...r, task_type: e.target.value })}>{meta?.task_types.map((k: string) => <option key={k}>{k}</option>)}</select></div>
-        <div><label>primary model</label><select value={r.primary_model_id} onChange={(e) => setR({ ...r, primary_model_id: e.target.value })}><option value="">—</option>{models?.map((x) => <option key={x.id} value={x.id}>{x.model_name}</option>)}</select></div>
-        <div><label>fallbacks (ctrl-click)</label><select multiple value={r.fallback_model_ids} onChange={(e) => setR({ ...r, fallback_model_ids: Array.from(e.target.selectedOptions).map((o) => o.value) })}>{models?.map((x) => <option key={x.id} value={x.id}>{x.model_name}</option>)}</select></div>
+        <div><label>primary model</label><select value={r.primary_model_id} onChange={(e) => setR({ ...r, primary_model_id: e.target.value })}><option value="">—</option>{models?.filter((x) => x.model_type !== "machine_translation").map((x) => <option key={x.id} value={x.id}>{x.model_name}</option>)}</select></div>
+        <div><label>fallbacks (ctrl-click)</label><select multiple value={r.fallback_model_ids} onChange={(e) => setR({ ...r, fallback_model_ids: Array.from(e.target.selectedOptions).map((o) => o.value) })}>{models?.filter((x) => x.model_type !== "machine_translation").map((x) => <option key={x.id} value={x.id}>{x.model_name}</option>)}</select></div>
         <div><label>prompt_version</label><input value={r.prompt_version} onChange={(e) => setR({ ...r, prompt_version: e.target.value })} /></div>
         <div><label>reasoning (off = no thinking where the model supports a switch)</label><select value={r.reasoning} onChange={(e) => setR({ ...r, reasoning: e.target.value })}>{["default", "off", "on"].map((k) => <option key={k}>{k}</option>)}</select></div>
         <div><label>params (JSON)</label><input value={r.params} onChange={(e) => setR({ ...r, params: e.target.value })} /></div>

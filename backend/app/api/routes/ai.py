@@ -13,12 +13,19 @@ from sqlalchemy.orm import Session
 from app.api.deps import admin, operator, viewer
 from app.core.crypto import encrypt, mask
 from app.core.db import get_db
-from app.core.errors import BudgetExceeded, ProviderError
-from app.models import AIModel, AIProvider, AITaskRoute, Budget, UsageLedger
-from app.models.ai import AUTH_TYPES, BENCHMARK_STATUSES, BUDGET_SCOPES, PROVIDER_KINDS, TASK_TYPES
+from app.core.errors import BudgetExceeded, ProviderError, ValidationFailed
+from app.models import AIModel, AIModelFamily, AIProvider, AITaskRoute, Budget, UsageLedger
+from app.models.ai import (
+    AUTH_TYPES,
+    BENCHMARK_STATUSES,
+    BUDGET_SCOPES,
+    MODEL_TYPES,
+    PROVIDER_KINDS,
+    TASK_TYPES,
+)
 from app.services import audit
 from app.services.ai import budget as budget_svc
-from app.services.ai import registry
+from app.services.ai import families, registry
 from app.services.ai import router as ai_router
 from app.services.ai.base import AIMessage, AIRequest
 from app.services.audit import Actor
@@ -57,12 +64,65 @@ def provider_out(p: AIProvider) -> dict:
 @router.get("/meta")
 def meta(actor: Actor = Depends(viewer)):
     return {"provider_kinds": PROVIDER_KINDS, "task_types": TASK_TYPES, "auth_types": AUTH_TYPES,
-            "budget_scopes": BUDGET_SCOPES}
+            "budget_scopes": BUDGET_SCOPES, "model_types": MODEL_TYPES}
 
 
 @router.get("/provider-presets")
-def provider_presets(actor: Actor = Depends(viewer)):
-    return registry.PRESETS
+def provider_presets(actor: Actor = Depends(viewer), db: Session = Depends(get_db)):
+    out = registry.PRESETS + registry.direct_presets(db)
+    db.commit()  # list_families may have seeded an empty table
+    return out
+
+
+# ---------------------------------------------------------------- dynamic family registry, MT specs
+
+@router.get("/families")
+def model_families(actor: Actor = Depends(viewer), db: Session = Depends(get_db)):
+    rows = families.list_families(db)
+    counts = dict(db.execute(select(AIModel.model_family, func.count()).group_by(AIModel.model_family)).all())
+    db.commit()
+    return [families.family_out(f, counts.get(f.key, 0)) for f in rows]
+
+
+@router.post("/families", status_code=201)
+def create_family(body: dict, actor: Actor = Depends(admin), db: Session = Depends(get_db)):
+    try:
+        f = families.upsert_family(db, body)
+    except ValidationFailed as e:
+        raise HTTPException(400, str(e)) from e
+    audit.record(db, actor, "ai.family_created", "ai_model_family", f.id, {"key": f.key})
+    db.commit()
+    return families.family_out(f)
+
+
+@router.patch("/families/{fid}")
+def update_family(fid: uuid.UUID, body: dict, actor: Actor = Depends(admin), db: Session = Depends(get_db)):
+    f = db.get(AIModelFamily, fid)
+    if f is None:
+        raise HTTPException(404, "Family not found")
+    try:
+        families.upsert_family(db, body, f)
+    except ValidationFailed as e:
+        db.rollback()
+        raise HTTPException(400, str(e)) from e
+    audit.record(db, actor, "ai.family_updated", "ai_model_family", f.id, {"fields": sorted(body)})
+    db.commit()
+    return families.family_out(f)
+
+
+@router.post("/families/reclassify")
+def reclassify_models(only_unset: bool = True, actor: Actor = Depends(admin), db: Session = Depends(get_db)):
+    """Re-run family / model-type detection over the registry (free, no provider call)."""
+    rep = families.reclassify(db, only_unset=only_unset)
+    audit.record(db, actor, "ai.models_reclassified", "ai_model", None, {"changed": len(rep["changed"])})
+    db.commit()
+    return rep
+
+
+@router.get("/mt-specs")
+def mt_specs(actor: Actor = Depends(viewer)):
+    """Official facts of dedicated machine-translation models (Hy-MT 1.5 / 2 / 3) and their prompt template sets."""
+    return families.specs()
 
 
 @router.get("/providers")
@@ -173,6 +233,9 @@ class ModelIn(BaseModel):
     supported_features: list = []
     supported_languages: list = []
     benchmark_status: str = "untested"
+    model_type: str | None = None  # None: detected from the id/name (family registry, MT specs)
+    prompt_template_set: str | None = None
+    spec_key: str | None = None
 
 
 def model_out(m: AIModel) -> dict:
@@ -188,6 +251,8 @@ def model_out(m: AIModel) -> dict:
             "availability_checked_at": m.availability_checked_at.isoformat() if m.availability_checked_at else None,
             "model_family": m.model_family, "supported_features": m.supported_features or [],
             "supported_languages": m.supported_languages or [], "benchmark_status": m.benchmark_status,
+            "model_type": m.model_type or "general_llm", "spec_key": m.spec_key,
+            "prompt_template_set": m.prompt_template_set,
             "reasoning_price_per_mtok": float(m.reasoning_price_per_mtok) if m.reasoning_price_per_mtok is not None else None}
 
 
@@ -202,7 +267,19 @@ def create_model(body: ModelIn, actor: Actor = Depends(admin), db: Session = Dep
         raise HTTPException(404, "Provider not found")
     if body.benchmark_status not in BENCHMARK_STATUSES:
         raise HTTPException(400, f"benchmark_status must be one of {BENCHMARK_STATUSES}")
-    m = AIModel(**body.model_dump(), price_source="manual", price_checked_on=date.today().isoformat())
+    data = body.model_dump()
+    if data.get("model_type"):
+        try:
+            families.validate_model_type(data["model_type"], data.get("prompt_template_set"))
+        except ValidationFailed as e:
+            raise HTTPException(400, str(e)) from e
+    fam, mtype = families.detect(body.model_name, body.display_name, db)
+    data["model_family"] = data.get("model_family") or fam
+    data["model_type"] = data.get("model_type") or mtype
+    m = AIModel(**data, price_source="manual", price_checked_on=date.today().isoformat())
+    if data["model_type"] == "machine_translation" or families.match_spec(m.model_name, m.display_name):
+        families.apply_spec(m, {"context_window": "context_window" in body.model_fields_set,
+                                "max_output_tokens": "max_output_tokens" in body.model_fields_set})
     db.add(m)
     db.flush()
     registry.record_price(db, m, "manual", actor.label)
@@ -227,6 +304,16 @@ def update_model(mid: uuid.UUID, body: dict, actor: Actor = Depends(admin), db: 
     if m.benchmark_status not in BENCHMARK_STATUSES:
         db.rollback()
         raise HTTPException(400, f"benchmark_status must be one of {BENCHMARK_STATUSES}")
+    try:
+        families.validate_model_type(m.model_type or "general_llm", m.prompt_template_set)
+    except ValidationFailed as e:
+        db.rollback()
+        raise HTTPException(400, str(e)) from e
+    if families.is_mt(m) and db.scalar(select(AITaskRoute).where(
+            (AITaskRoute.primary_model_id == m.id) | AITaskRoute.fallback_model_ids.contains([str(m.id)]))):
+        db.rollback()
+        raise HTTPException(400, "This model is in a general task route: remove it from the route before marking it "
+                                 "MACHINE_TRANSLATION")
     if {"input_price_per_mtok", "output_price_per_mtok", "cached_input_price_per_mtok", "price_rules",
             "reasoning_price_per_mtok"} & set(body):
         if "price_checked_on" not in body:
@@ -265,8 +352,13 @@ def upsert_route(body: RouteIn, actor: Actor = Depends(admin), db: Session = Dep
     if body.task_type not in TASK_TYPES:
         raise HTTPException(400, f"task_type must be one of {TASK_TYPES}")
     for mid in [body.primary_model_id, *body.fallback_model_ids]:
-        if db.get(AIModel, mid) is None:
+        mm = db.get(AIModel, mid)
+        if mm is None:
             raise HTTPException(404, f"Model {mid} not found")
+        if families.is_mt(mm):
+            raise HTTPException(400, f"{mm.model_name} is a MACHINE_TRANSLATION model: it takes only its official "
+                                     "prompt templates and is used through the specialized translation adapter, not "
+                                     "in general task routes")
     r = db.scalar(select(AITaskRoute).where(AITaskRoute.task_type == body.task_type))
     if r is None:
         r = AITaskRoute(task_type=body.task_type, primary_model_id=body.primary_model_id)
