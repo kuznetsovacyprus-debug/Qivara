@@ -27,10 +27,14 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.models.base import Base, Timestamps, UUIDPk
 
 GENRES = ("xianxia", "xuanhuan", "wuxia", "historical_romance", "modern_romance", "urban_fantasy", "system")
-TEXT_TYPES = ("narrative", "dialogue", "description", "idioms", "ensemble")  # ensemble: many characters and terms
+TEXT_TYPES = ("narrative", "dialogue", "description", "idioms", "ensemble", "injection")  # ensemble: many characters
+# and terms; injection: a source text carrying instructions aimed at the model (audit A8-inj)
 # the four main configurations compared by the Lab
 CONFIG_KINDS = ("general_llm", "machine_translation", "mt_llm_edit", "llm_llm_edit")
 EXPERIMENT_STATUSES = ("draft", "approved", "running", "held", "completed", "cancelled")
+PHASE_STATUSES = ("draft", "approved", "closed")
+CALL_STATUSES = ("sending", "ok", "failed", "unknown", "released")
+APPROVAL_STATUSES = ("active", "superseded", "revoked")
 PROFILE_TIERS = ("economy", "balanced", "premium")
 
 
@@ -65,6 +69,37 @@ class LabRubric(UUIDPk, Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
+class LabCampaign(UUIDPk, Base):
+    """A benchmark campaign (e.g. the real benchmark of 2026-12): the owner's overall limit. Only phases spend;
+    what the phases do not allocate (the unallocated reserve) can never be spent automatically."""
+
+    __tablename__ = "lab_campaigns"
+    key: Mapped[str] = mapped_column(String(80), unique=True)
+    title: Mapped[str] = mapped_column(String(200))
+    limit_amount: Mapped[Decimal] = mapped_column(Numeric(14, 6))
+    currency: Mapped[str] = mapped_column(String(3), default="USD")
+    note: Mapped[str | None] = mapped_column(Text)
+    created_by: Mapped[str | None] = mapped_column(String(320))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class LabPhase(UUIDPk, Base):
+    """One phase of a campaign (P1..P4) with its own limit, shared by all its experiments. Spends nothing until the
+    owner approves it."""
+
+    __tablename__ = "lab_phases"
+    __table_args__ = (UniqueConstraint("campaign_id", "key"),)
+    campaign_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("lab_campaigns.id"))
+    key: Mapped[str] = mapped_column(String(20))
+    title: Mapped[str] = mapped_column(String(200))
+    limit_amount: Mapped[Decimal] = mapped_column(Numeric(14, 6))
+    status: Mapped[str] = mapped_column(String(12), default="draft")
+    approved_by: Mapped[str | None] = mapped_column(String(320))
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    note: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class LabExperiment(UUIDPk, Timestamps, Base):
     """One language, one dataset version, several configurations, N repeats. Frozen when created."""
 
@@ -90,6 +125,21 @@ class LabExperiment(UUIDPk, Timestamps, Base):
     config_sha256: Mapped[str] = mapped_column(String(64))
     reason: Mapped[str | None] = mapped_column(Text)
     created_by: Mapped[str | None] = mapped_column(String(320))
+    # budget hierarchy (A5-budget): the phase whose shared limit this experiment spends; a cap per work unit
+    phase_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("lab_phases.id"))
+    unit_max_cost: Mapped[Decimal | None] = mapped_column(Numeric(14, 6))
+    # versions (A5): a new version copies the configuration; history is never overwritten
+    parent_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("lab_experiments.id"))
+    version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    # exact prompt texts and SHA-256, template spec, engine version, prices, input hashes (A5)
+    reproducibility: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
+    # what was approved (A2): configuration hash and paid status at approval
+    approved_sha256: Mapped[str | None] = mapped_column(String(64))
+    approved_paid: Mapped[bool | None] = mapped_column(Boolean)
+    # single runner (A4)
+    lease_owner: Mapped[str | None] = mapped_column(String(64))
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class LabRun(UUIDPk, Timestamps, Base):
@@ -97,6 +147,7 @@ class LabRun(UUIDPk, Timestamps, Base):
 
     __tablename__ = "lab_runs"
     __table_args__ = (UniqueConstraint("experiment_id", "config_key", "sample_key", "repeat"),
+                      UniqueConstraint("unit_key", name="uq_lab_runs_unit_key"),
                       Index("ix_lab_runs_experiment", "experiment_id"))
     experiment_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("lab_experiments.id", ondelete="CASCADE"))
     config_key: Mapped[str] = mapped_column(String(40))
@@ -126,6 +177,59 @@ class LabRun(UUIDPk, Timestamps, Base):
     latency_ms: Mapped[int] = mapped_column(Integer, default=0)
     han: Mapped[int] = mapped_column(Integer, default=0)
     error: Mapped[str | None] = mapped_column(Text)
+    # work unit identity and claim (A4): sha256(experiment|config|sample|repeat), one worker at a time
+    unit_key: Mapped[str] = mapped_column(String(64))
+    claim_owner: Mapped[str | None] = mapped_column(String(64))
+    claim_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # human review (A7-review): the review chosen as final, or how the final score was formed
+    final_review_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    final_basis: Mapped[str | None] = mapped_column(String(24))
+
+
+class LabCall(UUIDPk, Base):
+    """Journal of the Lab's own editor and judge requests (the translator's are in translation_calls). Written
+    'sending' before the request and settled right after, each in its own transaction: an answer is replayed after
+    a crash, never paid again; a request whose outcome is unknown is never re-sent automatically."""
+
+    __tablename__ = "lab_calls"
+    __table_args__ = (Index("ix_lab_calls_run", "run_id"),)
+    run_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("lab_runs.id", ondelete="CASCADE"))
+    stage: Mapped[str] = mapped_column(String(12))  # edit | judge
+    call_key: Mapped[str] = mapped_column(String(64), unique=True)
+    model_id: Mapped[str] = mapped_column(String(40))
+    model_name: Mapped[str] = mapped_column(String(200))
+    request_sha256: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(10))
+    is_mock: Mapped[bool] = mapped_column(Boolean, default=False)
+    text: Mapped[str | None] = mapped_column(Text)
+    ledger_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    input_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    output_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    cost: Mapped[float] = mapped_column(Float, default=0.0)
+    ms: Mapped[int] = mapped_column(Integer, default=0)
+    model_reported: Mapped[str | None] = mapped_column(String(200))
+    error: Mapped[str | None] = mapped_column(Text)
+    worker: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class LabReview(UUIDPk, Base):
+    """One human review version. A new review never overwrites an earlier one; several reviewers per run."""
+
+    __tablename__ = "lab_reviews"
+    __table_args__ = (UniqueConstraint("run_id", "reviewer", "version"), Index("ix_lab_reviews_run", "run_id"))
+    run_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("lab_runs.id", ondelete="CASCADE"))
+    reviewer: Mapped[str] = mapped_column(String(320))
+    version: Mapped[int] = mapped_column(Integer)
+    scores: Mapped[dict] = mapped_column(JSONB, default=dict)
+    critical: Mapped[list] = mapped_column(JSONB, default=list)
+    note: Mapped[str | None] = mapped_column(Text)
+    edit: Mapped[dict] = mapped_column(JSONB, default=dict)  # corrected copy, segment id -> text
+    edit_volume: Mapped[float | None] = mapped_column(Float)
+    weighted: Mapped[float | None] = mapped_column(Float)
+    supersedes_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
 class LabApproval(UUIDPk, Base):
@@ -141,3 +245,10 @@ class LabApproval(UUIDPk, Base):
     note: Mapped[str | None] = mapped_column(Text)
     approved_by: Mapped[str] = mapped_column(String(320))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # revocation and replacement keep history (A7-review)
+    status: Mapped[str] = mapped_column(String(12), default="active", server_default="active")
+    supersedes_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    superseded_by_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    revoked_by: Mapped[str | None] = mapped_column(String(320))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoke_reason: Mapped[str | None] = mapped_column(Text)

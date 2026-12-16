@@ -27,6 +27,12 @@ class AIRequest:
     image_size: str | None = None  # image: e.g. "1536x1024"
     use_cache: bool = True  # an identical settled request may be answered from the response cache
     adapter: str | None = None  # "mt": built by the specialized MT adapter (official templates); else general LLM
+    # extra cost limits by scope ("lab_phase:<id>" -> max USD): checked atomically with the budgets against
+    # reserved + settled + unknown ledger rows of that scope
+    scope_limits: dict = field(default_factory=dict)
+    # authorize spending on the cost upper bound (input bytes, max output tokens at the highest output rate); a paid
+    # request without an output limit is refused. Always on for purpose "benchmark" and for scoped requests
+    strict_budget: bool = False
 
 
 @dataclass

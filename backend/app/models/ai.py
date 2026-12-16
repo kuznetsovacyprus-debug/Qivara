@@ -140,6 +140,7 @@ class UsageLedger(UUIDPk, Base):
     __table_args__ = (
         Index("ix_usage_created", "created_at"),
         Index("ix_usage_novel", "novel_id"),
+        Index("ix_usage_ledger_scopes", "scopes", postgresql_using="gin"),
     )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     settled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -175,6 +176,9 @@ class UsageLedger(UUIDPk, Base):
     # provider_usage = confirmed by the provider's usage report; estimate = no usage reported (cost is our estimate)
     cost_basis: Mapped[str | None] = mapped_column(String(20))
     idempotency_key: Mapped[str | None] = mapped_column(String(64), index=True)
+    # cost scopes of the request (e.g. "lab_phase:<id>", "translation_job:<id>"): limits per scope are checked under
+    # the same advisory lock as the budgets (reserved + settled + unknown rows count)
+    scopes: Mapped[list | None] = mapped_column(JSONB)
     resolved_by: Mapped[str | None] = mapped_column(String(320))  # who settled an "unknown" outcome
 
 

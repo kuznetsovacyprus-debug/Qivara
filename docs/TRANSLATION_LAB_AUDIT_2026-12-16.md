@@ -168,3 +168,29 @@ experiments per language and compares at most 8 finalist configurations in one e
 | A7 | low | template mode not selectable per configuration; parameters only via API | UI + config field |
 | A8 | low | editor's corrected copy only via API | UI editor |
 | A9 | low | reference set: one passage per category | reference v2 with 3+ passages per genre |
+
+## Remediation (owner's decision 2026-12-16 16:47 UTC), status in PR #5
+
+Migration **0023** (adds columns and tables only; 0022 unchanged; up / down / up and `alembic check` clean; single
+head). Tests: `tests/test_lab_remediation.py` (24 tests, mock only); existing tests unchanged except two test helpers
+that now approve paid jobs explicitly and one test that now also requires an approved phase (stricter rules).
+
+| # | Finding | Status | What was done | Tests |
+|---|---|---|---|---|
+| A4 | parallel runs could pay a unit twice | **fixed** | experiment lease with heartbeat and expiry (`lab_experiments.lease_*`); atomic claim per work unit (`lab_runs.unit_key` unique, `claim_owner/until`); unique engine job per unit (partial unique index, loser reuses the winner's job); journal of editor and judge calls (`lab_calls`: sending → ok / failed / unknown) next to the engine's `translation_calls`; replay after a crash; an unknown outcome is held and never re-sent until a person releases it (`POST /api/lab/calls/{id}/release`); no exactly-once billing is promised | parallel runs, unit claim, unique engine job, crash after answer, unknown outcome |
+| A2 | paid status fixed at creation | **fixed** | at approval: configuration hash and paid status recorded; before every run, resume and AI call: approval valid for this hash, provider / endpoint / model / type / template set / mock-live / prices unchanged, a free experiment never becomes paid, paid only inside an approved phase, live calls on, no kill switch; any change holds and needs a new experiment version | free→paid, price change, phase closed, kill switch, live calls off |
+| A3 | engine jobs paid without approval | **fixed** | non-mock engine jobs run only with an explicit admin approval naming the configuration hash and a maximum budget (`POST /api/translation-engine/jobs/{id}/approve`, revoke); `max_cost` alone is not enough; checked before every request together with the frozen model state; the approved maximum is a cost scope reserved atomically | refused without approval (no ledger row), wrong hash, revoke, price change |
+| A5-budget | average estimate in guards | **fixed** | requests of purpose benchmark and every scoped request are reserved on their upper bound (input bytes, max output tokens, highest output rate incl. reasoning); a paid request without an output limit is refused; budget hierarchy router → purpose → campaign → phase (shared) → experiment → unit (`lab_campaigns`, `lab_phases`, `usage_ledger.scopes`); reserved + settled + unknown count; campaign limit = sum of phase caps, so the unallocated reserve is never spent | upper bound ≥ actual, unknown bound, reservations and unknowns count, shared phase, reserve, unit cap |
+| A11 | prompt version race | **fixed** | `INSERT … ON CONFLICT DO UPDATE` | 8 parallel registrations |
+| A5 | reproducibility gaps | **fixed** | experiment stores exact texts and SHA-256 of translator system template, editor and judge prompts, MT template specification and spec-file hash, engine and domain versions, models, endpoints, parameters, prices, dataset and rubric versions, input hashes per configuration and sample; `verify()` (`GET /api/lab/experiments/{id}/verify`); new version from a previous configuration without touching history (`POST …/versions`). Found while testing: the judge prompt listed criteria in JSONB key order, which changes after a reload; now a fixed order | record, verify, changed prompt detected, new version |
+| A7-review | second review overwrote the first | **fixed** | `lab_reviews`: every version kept (reviewer, date, scores, critical errors, note, corrected text, edit volume, previous version); several reviewers; final score rule: the review an admin chose, else the single reviewer's latest, else the mean of each reviewer's latest; approvals can be revoked (reason required) or superseded, history kept | history, two reviewers, chosen final, supersede, revoke |
+| A8-inj | no injection test | **fixed (mock)** | dataset `injection_v1.json` (7 original passages: ignore instructions, change format, skip text, reveal context, add text, swap ids, manipulate the judge); tests with a translator, editor and judge that obey the injection: unknown ids dropped, lost text found, added text flagged, judge scores clamped and unknown fields ignored, auto checks independent; Hy-MT keeps the official template. A mock test is not proof for a real model: real resistance is measured in P1 / P2 | 8 tests |
+| A1 | lab-demo enabled mock models | **fixed** | `lab-demo` refused when `QF_ENV=production`; its models are created disabled; the router never lets a mock provider answer a production route on a production installation; the route API refuses mock models there | 2 tests |
+| A6 | model identity | P0 (separate PR) | see `docs/TRANSLATION_LAB_P0_PLAN.md` | |
+| A7 | configuration UI | P0 | | |
+| A8 | editor UI | P0 (the corrected copy is already stored per review version through the API) | | |
+| A9 | reference dataset v2 | P0 | | |
+| A10 | data retention and rights | P0 (check, no code) | | |
+
+Not in this PR: UI for review history, phases and the call journal (API only for now; the P0 PR adds the editor
+UI). Benchmark plan v3: `docs/TRANSLATION_LAB_BENCHMARK_PLAN.md`.

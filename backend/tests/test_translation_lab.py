@@ -58,6 +58,20 @@ def _create(ids, lang="ru", samples=("xianxia", "ensemble"), configs=None, judge
         return e.id
 
 
+def _phase(approved: bool = True, limit: float = 2.0, campaign_limit: float = 20.0, key: str = "bench"):
+    from app.models import LabCampaign, LabPhase
+    from app.services.lab import campaigns
+
+    with session_scope() as db:
+        c = db.scalar(select(LabCampaign).where(LabCampaign.key == key))
+        if c is None:
+            c = campaigns.create(db, key, "benchmark", campaign_limit, [{"key": "P1", "limit": limit}], "owner")
+        p = db.scalar(select(LabPhase).where(LabPhase.campaign_id == c.id, LabPhase.key == "P1"))
+        if approved and p.status == "draft":
+            campaigns.approve_phase(db, p, "owner", float(p.limit_amount))
+        return p.id
+
+
 def _approve_run(eid):
     with session_scope() as db:
         experiments.approve(db, db.get(LabExperiment, eid), "owner", None)
@@ -220,8 +234,14 @@ def test_paid_models_need_confirmed_forecast_and_budget(lab):
         e = db.get(LabExperiment, eid2)
         with pytest.raises(Exception, match="confirm the forecast"):
             experiments.approve(db, e, "owner", None)
+        with pytest.raises(Exception, match="benchmark phase"):  # audit A5-budget: paid only inside an approved phase
+            experiments.approve(db, e, "owner", e.estimate["total"])
+    phase = _phase(approved=True)
+    eid3 = _create(lab, samples=("idioms",), max_budget=1.0, phase_id=phase)
+    with session_scope() as db:
+        e = db.get(LabExperiment, eid3)
         experiments.approve(db, e, "owner", e.estimate["total"])
-        assert e.status == "approved"
+        assert e.status == "approved" and e.approved_paid is True and e.approved_sha256 == e.config_sha256
 
 
 def test_repeats_are_fresh_and_measure_stability(lab):

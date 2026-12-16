@@ -1,6 +1,8 @@
 """Offline demo of the Translation Lab: a labelled mock provider ("lab-mock (offline)") and two small experiments
 answered by deterministic [MOCK] responders in this process. No network, nothing paid. For admin walkthroughs and
-screenshots only; the mock models never appear in production routes."""
+screenshots only. Refused on a production installation (QF_ENV=production); its mock models are created disabled, so
+they can never be chosen for a route (the Lab may still test them: purpose benchmark), and the router never lets a
+mock provider answer a production route there (audit A1)."""
 from decimal import Decimal
 
 from sqlalchemy import select
@@ -18,6 +20,11 @@ MODELS = (("mock/hy-mt2-7b", "machine_translation", "hy-mt2", 8192), ("mock/hy-m
 
 
 def ensure_models() -> dict:
+    from app.core.config import get_settings
+    from app.core.errors import ValidationFailed
+
+    if get_settings().env == "production":
+        raise ValidationFailed("lab-demo is for development and test installations only (QF_ENV=production)")
     with session_scope() as db:
         p = db.scalar(select(AIProvider).where(AIProvider.name == PROVIDER))
         if p is None:
@@ -31,7 +38,7 @@ def ensure_models() -> dict:
             if m is None:
                 m = AIModel(provider_id=p.id, model_name=name, model_type=mtype, prompt_template_set=tset,
                             input_price_per_mtok=Decimal("0.10"), output_price_per_mtok=Decimal("0.40"),
-                            context_window=ctx, max_output_tokens=4096, enabled=True)
+                            context_window=ctx, max_output_tokens=4096, enabled=False)
                 db.add(m)
                 db.flush()
                 capabilities.seed_from_sources(db, m, {"context_length": ctx, "max_output_tokens": 4096}, by="lab-demo")

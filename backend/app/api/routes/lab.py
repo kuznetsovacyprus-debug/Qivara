@@ -16,14 +16,17 @@ from app.models.lab import (
     PROFILE_TIERS,
     TEXT_TYPES,
     LabApproval,
+    LabCall,
+    LabCampaign,
     LabDataset,
     LabExperiment,
+    LabPhase,
     LabRubric,
     LabRun,
 )
 from app.services import audit
 from app.services.audit import Actor
-from app.services.lab import datasets, experiments
+from app.services.lab import campaigns, datasets, experiments
 
 router = APIRouter(prefix="/api/lab", tags=["translation-lab"])
 
@@ -152,6 +155,8 @@ class ExperimentIn(BaseModel):
     max_budget: float | None = Field(None, ge=0)
     chapter_han: int | None = Field(None, ge=100, le=50_000)
     novel_chapters: int | None = Field(None, ge=1, le=10_000)
+    phase_id: uuid.UUID | None = None  # benchmark phase whose shared limit this experiment spends (paid: required)
+    unit_max_cost: float | None = Field(None, gt=0)  # cap per work unit
 
 
 class ApproveIn(BaseModel):
@@ -260,6 +265,7 @@ def list_runs(eid: uuid.UUID, sample: str | None = None, actor: Actor = Depends(
             "runs": [experiments.run_out(db, r, e) for r in rows], "blind": experiments.hidden(e)}
 
 
+@router.post("/runs/{rid}/review")
 @router.put("/runs/{rid}/review")
 def review_run(rid: uuid.UUID, body: ReviewIn, actor: Actor = Depends(operator), db: Session = Depends(get_db)):
     r = db.get(LabRun, rid)
@@ -285,15 +291,205 @@ def approve_config(eid: uuid.UUID, body: ApprovalIn, actor: Actor = Depends(admi
     audit.record(db, actor, "lab.config_approved", "lab_experiment", e.id,
                  {"config": body.config_key, "tier": body.tier, "production_changed": False})
     db.commit()
-    return {"id": str(a.id), "tier": a.tier, "production_changed": False}
+    return {"id": str(a.id), "tier": a.tier, "status": a.status,
+            "supersedes_id": str(a.supersedes_id) if a.supersedes_id else None, "production_changed": False}
 
 
 @router.get("/approvals")
 def list_approvals(actor: Actor = Depends(viewer), db: Session = Depends(get_db)):
-    return [{"id": str(a.id), "experiment_id": str(a.experiment_id), "config_key": a.config_key,
-             "target_lang": a.target_lang, "genre": a.genre, "tier": a.tier, "label": a.config.get("label"),
-             "note": a.note, "approved_by": a.approved_by, "created_at": a.created_at.isoformat()}
+    return [experiments.approval_out(a)
             for a in db.scalars(select(LabApproval).order_by(LabApproval.created_at.desc())).all()]
+
+
+class RevokeIn(BaseModel):
+    reason: str = Field(..., min_length=3, max_length=2000)
+
+
+@router.post("/approvals/{aid}/revoke")
+def revoke_approval(aid: uuid.UUID, body: RevokeIn, actor: Actor = Depends(admin), db: Session = Depends(get_db)):
+    a = db.get(LabApproval, aid)
+    if a is None:
+        raise HTTPException(404, "Approval not found")
+    try:
+        experiments.revoke_approval(db, a, actor.label, body.reason)
+    except ValidationFailed as e:
+        _bad(e)
+    audit.record(db, actor, "lab.approval_revoked", "lab_approval", a.id, {"reason": body.reason})
+    db.commit()
+    return experiments.approval_out(a)
+
+
+# ---------------------------------------------------------------- review history
+
+@router.get("/runs/{rid}/reviews")
+def run_reviews(rid: uuid.UUID, actor: Actor = Depends(viewer), db: Session = Depends(get_db)):
+    r = db.get(LabRun, rid)
+    if r is None:
+        raise HTTPException(404, "Run not found")
+    e = db.get(LabExperiment, r.experiment_id)
+    return {"final_review_id": str(r.final_review_id) if r.final_review_id else None, "final_basis": r.final_basis,
+            "human_score": r.human_score, "blind": experiments.hidden(e),
+            "reviews": [experiments.review_out(x) for x in experiments.reviews(db, r)]}
+
+
+class FinalReviewIn(BaseModel):
+    review_id: uuid.UUID
+
+
+@router.post("/runs/{rid}/final-review")
+def final_review(rid: uuid.UUID, body: FinalReviewIn, actor: Actor = Depends(admin), db: Session = Depends(get_db)):
+    r = db.get(LabRun, rid)
+    if r is None:
+        raise HTTPException(404, "Run not found")
+    try:
+        experiments.set_final_review(db, r, body.review_id, actor.label)
+    except ValidationFailed as e:
+        _bad(e)
+    audit.record(db, actor, "lab.final_review_set", "lab_run", r.id, {"review": str(body.review_id)})
+    db.commit()
+    return experiments.run_out(db, r, db.get(LabExperiment, r.experiment_id))
+
+
+# ---------------------------------------------------------------- versions, verify, call journal
+
+class VersionIn(BaseModel):
+    changes: dict = {}
+
+
+@router.post("/experiments/{eid}/versions", status_code=201)
+def new_version(eid: uuid.UUID, body: VersionIn, actor: Actor = Depends(operator), db: Session = Depends(get_db)):
+    e = _exp(db, eid)
+    allowed = {"title", "sample_keys", "repeats", "judge_ids", "max_budget", "phase_id", "unit_max_cost", "configs",
+               "blind", "rubric_id", "chapter_han", "novel_chapters"}
+    if set(body.changes) - allowed:
+        raise HTTPException(400, f"changes allowed: {sorted(allowed)}")
+    try:
+        n = experiments.new_version(db, e, actor.label, body.changes)
+    except ValidationFailed as ex:
+        _bad(ex)
+    audit.record(db, actor, "lab.experiment_version_created", "lab_experiment", n.id,
+                 {"parent": str(e.id), "version": n.version})
+    db.commit()
+    return experiments.experiment_out(db, n)
+
+
+@router.get("/experiments/{eid}/verify")
+def verify_experiment(eid: uuid.UUID, actor: Actor = Depends(viewer), db: Session = Depends(get_db)):
+    return experiments.verify(db, _exp(db, eid))
+
+
+@router.get("/experiments/{eid}/calls")
+def experiment_calls(eid: uuid.UUID, actor: Actor = Depends(viewer), db: Session = Depends(get_db)):
+    e = _exp(db, eid)
+    hide = experiments.hidden(e)
+    rows = db.execute(select(LabCall, LabRun.blind_label).join(LabRun, LabRun.id == LabCall.run_id)
+                      .where(LabRun.experiment_id == e.id).order_by(LabCall.created_at)).all()
+    return [{"id": str(c.id), "run_id": str(c.run_id), "blind_label": label, "stage": c.stage, "status": c.status,
+             "model": None if hide else c.model_name, "is_mock": c.is_mock, "cost": c.cost, "error": c.error,
+             "created_at": c.created_at.isoformat(), "finished_at": c.finished_at.isoformat() if c.finished_at else None}
+            for c, label in rows]
+
+
+class ReleaseIn(BaseModel):
+    note: str = Field(..., min_length=3, max_length=1000)
+
+
+@router.post("/calls/{cid}/release")
+def release_call(cid: uuid.UUID, body: ReleaseIn, actor: Actor = Depends(admin), db: Session = Depends(get_db)):
+    """After checking the provider's usage for a call of unknown outcome: allow it to be sent again."""
+    c = db.get(LabCall, cid)
+    if c is None:
+        raise HTTPException(404, "Call not found")
+    try:
+        experiments.release_call(db, c, actor.label, body.note)
+    except ValidationFailed as e:
+        _bad(e)
+    audit.record(db, actor, "lab.call_released", "lab_call", c.id, {"note": body.note})
+    db.commit()
+    return {"id": str(c.id), "status": c.status}
+
+
+# ---------------------------------------------------------------- benchmark campaigns and phases (budget hierarchy)
+
+class PhaseIn(BaseModel):
+    key: str = Field(..., min_length=1, max_length=20)
+    title: str | None = None
+    limit: float = Field(..., ge=0)
+    note: str | None = None
+
+
+class CampaignIn(BaseModel):
+    key: str = Field(..., min_length=1, max_length=80)
+    title: str = Field(..., min_length=1, max_length=200)
+    limit: float = Field(..., gt=0)
+    phases: list[PhaseIn] = []
+    note: str | None = None
+
+
+@router.get("/campaigns")
+def list_campaigns(actor: Actor = Depends(viewer), db: Session = Depends(get_db)):
+    return [campaigns.out(db, c) for c in db.scalars(select(LabCampaign).order_by(LabCampaign.created_at.desc())).all()]
+
+
+@router.post("/campaigns", status_code=201)
+def create_campaign(body: CampaignIn, actor: Actor = Depends(admin), db: Session = Depends(get_db)):
+    try:
+        c = campaigns.create(db, body.key, body.title, body.limit, [p.model_dump() for p in body.phases],
+                             actor.label, body.note)
+    except ValidationFailed as e:
+        _bad(e)
+    audit.record(db, actor, "lab.campaign_created", "lab_campaign", c.id, {"limit": body.limit})
+    db.commit()
+    return campaigns.out(db, c)
+
+
+def _phase(db: Session, pid) -> LabPhase:
+    p = db.get(LabPhase, pid)
+    if p is None:
+        raise HTTPException(404, "Phase not found")
+    return p
+
+
+class PhaseApproveIn(BaseModel):
+    confirm_limit: float = Field(..., ge=0)
+
+
+@router.post("/phases/{pid}/approve")
+def approve_phase(pid: uuid.UUID, body: PhaseApproveIn, actor: Actor = Depends(admin), db: Session = Depends(get_db)):
+    """The owner's approval of one benchmark phase and its limit. Nothing in a phase spends before it."""
+    p = _phase(db, pid)
+    try:
+        campaigns.approve_phase(db, p, actor.label, body.confirm_limit)
+    except ValidationFailed as e:
+        _bad(e)
+    audit.record(db, actor, "lab.phase_approved", "lab_phase", p.id, {"limit": float(p.limit_amount)})
+    db.commit()
+    return campaigns.out(db, db.get(LabCampaign, p.campaign_id))
+
+
+class PhaseLimitIn(BaseModel):
+    limit: float = Field(..., ge=0)
+
+
+@router.put("/phases/{pid}/limit")
+def set_phase_limit(pid: uuid.UUID, body: PhaseLimitIn, actor: Actor = Depends(admin), db: Session = Depends(get_db)):
+    p = _phase(db, pid)
+    try:
+        campaigns.set_limit(db, p, body.limit, actor.label)
+    except ValidationFailed as e:
+        _bad(e)
+    audit.record(db, actor, "lab.phase_limit_set", "lab_phase", p.id, {"limit": body.limit, "needs_approval": True})
+    db.commit()
+    return campaigns.out(db, db.get(LabCampaign, p.campaign_id))
+
+
+@router.post("/phases/{pid}/close")
+def close_phase(pid: uuid.UUID, actor: Actor = Depends(admin), db: Session = Depends(get_db)):
+    p = _phase(db, pid)
+    campaigns.close(p)
+    audit.record(db, actor, "lab.phase_closed", "lab_phase", p.id, {})
+    db.commit()
+    return campaigns.out(db, db.get(LabCampaign, p.campaign_id))
 
 
 @router.get("/leaderboard")

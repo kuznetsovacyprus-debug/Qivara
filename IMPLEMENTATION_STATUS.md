@@ -863,6 +863,18 @@ endpoints; no paid request, no GPU, no deploy.
   1,388 requests, forecast $8.87, with reserve $11.09, phase caps $12.50 of the $20 cap. Not run; spending not approved.
 - Final read-only audit (owner request 2026-12-16 12:31 UTC): `docs/TRANSLATION_LAB_AUDIT_2026-12-16.md`, findings
   A1–A11 (A4 high: parallel runs of one experiment). Hand-over for another agent: `HANDOVER.md`.
+- Audit remediation (owner's decision 2026-12-16 16:47 UTC, mock only), migration 0023: A4 experiment lease +
+  heartbeat, unit claim, one engine job per unit, journal of editor / judge calls (`lab_calls`), unknown outcomes held
+  and never re-sent; A2 approved hash + paid status re-checked before every run and call; A3 paid engine jobs need an
+  admin approval (config hash + maximum budget); A5-budget upper-bound reservation and budget hierarchy (campaign,
+  phase shared by its experiments, experiment, unit; cost scopes on the ledger; unallocated reserve never spendable);
+  A11 prompt registry upsert; A5 prompt texts + SHA-256, MT spec hash, `verify()`, new experiment versions (and a fixed
+  criteria order in the judge prompt); A7-review versioned reviews, several reviewers, explicit final score,
+  revocable / superseded approvals; A8-inj injection dataset `backend/data/lab/injection_v1.json` + tests; A1 lab-demo
+  refused in production, demo models disabled, no mock provider on production routes. Tests:
+  `tests/test_lab_remediation.py` (24). Full suite 340 passed, 1 skipped. A6, A7, A8 UI, A9, A10 go to the free P0
+  (separate PR after acceptance): `docs/TRANSLATION_LAB_P0_PLAN.md`. Benchmark plan v3 (phases P0–P5, $9.01 forecast,
+  $11.26 with reserve, caps $12.50 of $20; spending not approved).
 - The paused draft branch `wip/phase-c-translation-lab` (built on the old benchmark tables, untested) is superseded
   and not merged.
 - Tests: tests/test_translation_lab.py (13). Full suite 316 passed, 1 skipped; ruff clean; alembic 0022 up / down /

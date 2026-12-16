@@ -1,6 +1,6 @@
 # HANDOVER: Translation Engine (Hy-MT, model families, Translation Lab)
 
-State on 2026-12-16 (UTC). Written so that another agent (Codex or a new Claude Code session) can continue without
+State on 2026-12-16 ~18:30 UTC. Written so that another agent (Codex or a new Claude Code session) can continue without
 the chat history. The owner is Tatyana; she writes in Russian and expects answers in Russian.
 
 ## 0. Rules that are not negotiable
@@ -23,7 +23,8 @@ the chat history. The owner is Tatyana; she writes in Russian and expects answer
 | Branch | Role |
 |---|---|
 | `merge/v3` | main development branch (base of all PRs). Head 3c4e1b8 (stage 2 merged) |
-| `claude/project-thread-ynn0kw` | head of **PR #5** (stage 3 Translation Lab + audit docs). Not merged |
+| `claude/project-thread-ynn0kw` | head of **PR #5** (stage 3 Translation Lab + audit + audit remediation). Not merged |
+| `claude/project-thread-fgecj7` | PR #6 "Qivara — CI Optimization" (another thread, only `.github/workflows/ci.yml`); after it merges, pushes to work branches no longer start CI by themselves: PRs are checked through `pull_request` |
 | `main` | old baseline (1e535ec), kept; do not delete |
 | `wip/phase-c-translation-lab` | old paused draft of the Lab, **superseded** by stage 3; not to be merged |
 | `claude/ci-workflow-dispatch` | PR #2, merged |
@@ -40,7 +41,8 @@ No branch is ever deleted without her OK. No GitHub settings changes.
 | 1 Registry | model types GENERAL_LLM / MACHINE_TRANSLATION, dynamic families table, presets, Hy-MT specs | PR #1: 46bc1f9, 4d2045c (roadmap) → merge 3648fd3 | 0020 | accepted |
 | CI | workflow_dispatch, ACCEPTANCE.md | PR #2: 36abfcd → merge 79060d3 | none | merged |
 | 2 Translation Adapter | capabilities registry, MT/General adapters, chunking, glossary, Identity Lock, completeness, jobs with lease + call journal, limits, max_cost, verify() | PR #4: 3392219, 2c3af45 (11 final checks), f088b22 (acceptance) → merge 3c4e1b8 | 0021 | accepted 2026-12-16 |
-| 3 Translation Lab | datasets, rubrics, experiments, blind runs, judges, human review, economics, rankings, approvals, admin UI | PR #5: a839a40, a5730c5, + docs commit (audit, plan v2, this file) | 0022 | **preliminarily accepted; final audit delivered; awaiting her final acceptance and permission to merge** |
+| 3 Translation Lab | datasets, rubrics, experiments, blind runs, judges, human review, economics, rankings, approvals, admin UI; audit remediation A1–A5, A7-review, A8-inj, A11 | PR #5: a839a40, a5730c5, 45d0f4a (audit docs), remediation commit (see PR) | 0022, 0023 | **audit accepted 16:47 UTC; fixes done; awaiting her final acceptance and permission to merge** |
+| P0 | free benchmark preparation: A6, A7 UI, A8 UI, A9 dataset v2, A10 retention/rights, calibration material, reports, dry run | separate PR, after stage 3 acceptance | — | not started |
 | 4 | self-hosted GPU endpoints + GPU-hour cost | not started | | needs her OK |
 | 5 | live import from Atlas/OpenRouter + budget estimate | not started | | needs her OK |
 | 6 | production integration (adapter joins the chapter pipeline + admin) | not started | | needs her OK |
@@ -56,8 +58,12 @@ Alembic, single head. Never edit an applied migration; check the graph and take 
   translation_chunks, translation_calls (call journal, unique call_key)
 - 0022 `translation_lab`: lab_datasets, lab_rubrics, lab_experiments, lab_runs, lab_approvals (+ ix_lab_runs_experiment).
   Creates tables only, alters nothing existing. up/down/up and `alembic check` clean.
+- 0023 `lab_audit_remediation`: usage_ledger.scopes (+GIN index), translation_jobs.approval + unique index one engine
+  job per Lab unit, lab_campaigns, lab_phases, lab_calls, lab_reviews (existing reviews copied as version 1), new
+  columns on lab_experiments (phase, unit cap, parent/version, reproducibility, approved hash/paid, lease), lab_runs
+  (unit_key, claim, final review), lab_approvals (status, supersede, revoke). Adds only; up/down/up + check clean.
 
-Production: head 0018 (Phase A), or 0019 if the approved Phase B deploy (da58696) was done; check the server. 0020–0022 are **not deployed**.
+Production: head 0018 (Phase A), or 0019 if the approved Phase B deploy (da58696) was done; check the server. 0020–0023 are **not deployed**.
 
 ## 4. Running tests locally
 
@@ -73,12 +79,13 @@ cd ../frontend && npm ci && npm run typecheck && npm run build
 If the test DB is at an old revision: `PGPASSWORD=qivara psql -U qivara -h localhost -d qivara_test -c "drop schema
 public cascade; create schema public;"`.
 
-**Results:** PR #5 head a5730c5: CI green, **316 passed, 1 skipped**. CI output has no pytest summary line: count the
+**Results:** PR #5 with the remediation: **340 passed, 1 skipped** locally (CI result in the PR; before the
+remediation a5730c5 / 45d0f4a: 316 passed, 1 skipped). CI output has no pytest summary line: count the
 dots in the log. The skipped test is `tests/test_qcore.py::test_project_title_list_imports_without_duplicates`
 (skipif: needs a CSV from the project folder that is not in the repo).
 
 Key test files: `test_model_families_mt.py` (stage 1), `test_translation_engine.py` (stage 2, 29 tests incl. the 11
-final checks), `test_translation_lab.py` (stage 3, 13 tests). Mock responders: `register_mock_responder`, cleared per
+final checks), `test_translation_lab.py` (stage 3, 13 tests), `test_lab_remediation.py` (audit fixes, 24 tests). Mock responders: `register_mock_responder`, cleared per
 test in `conftest.py`.
 
 ## 5. Code map
@@ -92,12 +99,20 @@ Backend (`backend/app`):
   `adapters.py` (MT with official Hy-MT templates, General LLM), `segments.py` (chunking), `quality.py`
   (completeness, terms, Identity Lock), `domain.py` (domain profiles, only LITERARY), `jobs.py` (create_job,
   run_job with lease, call journal replay, limits, max_cost, verify, save_as_draft).
-- `services/lab/`: `datasets.py` (versioned datasets, reference seed, from text / from catalog chapter),
-  `experiments.py` (rubric-v1, judge prompt, create / forecast / approve / run / review / reveal / approve_config /
-  leaderboard), `mock.py` (deterministic [MOCK] responders), `demo.py` (offline demo).
+- `services/lab/`: `datasets.py` (versioned datasets, reference + injection seeds, from text / from catalog chapter),
+  `experiments.py` (rubric-v1, judge prompt, create with reproducibility record / forecast / approve / runtime_check
+  / lease, heartbeat, unit claim / lab_call journal / run / review history + final rule / reveal / approve_config,
+  revoke / verify / new_version / leaderboard), `campaigns.py` (campaign + phases = budget hierarchy), `mock.py`
+  (deterministic [MOCK] responders), `demo.py` (offline demo, refused in production, models disabled).
+- Engine paid-job rules (`jobs.py`): `is_paid`, `approve_job`, `revoke_job_approval`, `check_entry` (before every
+  request: frozen model state + approval); `run_job(..., gate=, scopes=)`.
+- Router: `AIRequest.scope_limits` / `strict_budget`; upper-bound reservation for purpose benchmark;
+  `budget.scope_spent` / `reserve(scope_limits=)`; `_record_prompt` upsert; mock providers skipped on production
+  routes when `QF_ENV=production`.
 - `models/translation_engine.py`, `models/lab.py`; `api/routes/lab.py` (`/api/lab/...`); job handlers
   `translation.engine_job`, `lab.experiment_run` in `services/jobs/handlers.py`.
-- Data: `backend/data/lab/reference_v1.json` (11 original synthetic passages, RU/EN terms + Identity Lock).
+- Data: `backend/data/lab/reference_v1.json` (11 original synthetic passages, RU/EN terms + Identity Lock),
+  `backend/data/lab/injection_v1.json` (7 original passages with injected instructions).
 - CLI: `uv run python -m app.cli lab-demo` (offline mock demo; creates mock models, see audit A1).
 
 Frontend (`frontend/app`): `translation-lab/page.tsx` (list + create), `translation-lab/[id]/page.tsx` (blind
@@ -106,8 +121,12 @@ side-by-side, review, reveal, report), `translation-lab/engine/page.tsx`; helper
 
 Rubric-v1 weights: accuracy 25, literary 20, completeness 15, style 10, terminology 10, cultural 10, dialogue 5,
 grammar 5. Critical errors are counted apart and rank first. Limits: 8 configs, 5 repeats, 3 judges per experiment.
-Paid experiments need `max_budget` + explicit approval (`confirm_total`); approvals of profiles are records only and
-nothing reads them into production.
+Paid experiments need `max_budget` + explicit approval (`confirm_total`) + an owner-approved benchmark phase; the
+approved hash and paid status are re-checked before every run and call. Approvals of profiles are records only
+(revocable, superseded with history) and nothing reads them into production. Key new APIs: `/api/lab/campaigns`,
+`/api/lab/phases/{id}/approve|limit|close`, `/api/lab/experiments/{id}/versions|verify|calls`,
+`/api/lab/calls/{id}/release`, `/api/lab/runs/{id}/reviews|final-review`, `/api/lab/approvals/{id}/revoke`,
+`/api/translation-engine/jobs/{id}/approve|revoke-approval`.
 
 ## 6. Hy-MT facts (verified 2026-12-16)
 
@@ -118,19 +137,22 @@ Hy-MT. Hy-MT3 and 1.5 only self-hosted (stage 4). Unverified models get conserva
 ## 7. Documents
 
 - `docs/TRANSLATION_LAB_AUDIT_2026-12-16.md`: final read-only audit of stage 3, findings A1–A11.
-- `docs/TRANSLATION_LAB_BENCHMARK_PLAN.md` v2: phased real benchmark P0–P5 with stop points, exact configs, request
-  counts, tokens and cost (total forecast $8.87, with 25% reserve $11.09, phase caps $12.50, overall cap $20).
-  **Spending is not approved.**
+- `docs/TRANSLATION_LAB_BENCHMARK_PLAN.md` v3: phased real benchmark P0–P5 with stop points, exact configs, request
+  counts, tokens and cost (1,462 requests, forecast $9.01, with 25% reserve $11.26, phase caps P1 1.50 / P2 2.00 /
+  P3 8.00 / P4 1.00 = $12.50, unallocated reserve $7.50 of the $20 cap). **Spending is not approved; each paid phase
+  needs her separate written approval; caps are never raised by us.**
+- `docs/TRANSLATION_LAB_P0_PLAN.md`: free preparation (separate PR after stage 3 acceptance).
 - Copies and screenshots in the project folder `Qivara Factory/translation-lab/`.
 
 ## 8. Next tasks (in order, each only after her OK)
 
-1. Her final acceptance of stage 3 and permission to merge PR #5 into `merge/v3`.
-2. Audit fixes she selects. A4 (parallel runs of one experiment can pay a unit twice and overrun max_budget:
-   experiment lease + unit claim) must be fixed before any paid phase. Then A2, A3, A5-budget, A5, A7-review,
-   A8-inj, A10, A11, then low items A1, A6, A7, A8, A9. Details and proposed fixes in the audit document.
-3. Benchmark Phase 0 (free: dry run on mocks, data retention check of gateways, real chapters selection), only
-   after her OK. Paid phases P1–P4 each need her separate approval of the phase budget.
+1. Her final acceptance of stage 3 (PR #5 with the audit remediation) and permission to merge it into `merge/v3`.
+   Do not merge without it.
+2. P0 (free) as a separate PR: A6 model identity, A7 configuration UI, A8 editor UI, A9 reference dataset v2,
+   A10 retention and rights check, P1 calibration material, reports, mock dry run, campaign phases as drafts
+   (`docs/TRANSLATION_LAB_P0_PLAN.md`).
+3. Paid phases P1–P4 only after her separate written approval of each phase (in the Lab: phase approval with the
+   confirmed limit). Never raise a cap; option B of P1 is hers to decide.
 4. Stage 4 (GPU endpoints) only on her separate OK; no GPU rental without it.
 
 ## 9. Related project state (not this workstream)

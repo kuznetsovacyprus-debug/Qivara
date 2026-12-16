@@ -74,6 +74,8 @@ def _candidates(db, task_type: str) -> tuple[AITaskRoute, list[tuple[AIModel, AI
         p = db.get(AIProvider, m.provider_id)
         if p is None or not p.enabled:
             continue
+        if (p.is_mock or p.kind == "mock") and get_settings().env == "production":
+            continue  # mock providers never answer production routes (A1)
         out.append((m, p))
     if not out:
         raise ProviderError(f"Route '{task_type}' has no enabled models", code="no_model")
@@ -81,19 +83,21 @@ def _candidates(db, task_type: str) -> tuple[AITaskRoute, list[tuple[AIModel, AI
 
 
 def _record_prompt(task_type: str, version: str | None, system: str | None) -> None:
+    """Prompt version registry. INSERT .. ON CONFLICT: two workers registering the same new version at the same time
+    both succeed (A11); the text is stored once with its SHA-256."""
+    from sqlalchemy.dialects.postgresql import insert
+
     if not system:
         return
     sha = hashlib.sha256(system.encode()).hexdigest()
     now = utcnow()
+    stmt = insert(AIPromptVersion).values(id=uuid.uuid4(), task_type=task_type,
+                                          prompt_version=version or "unversioned", system_sha256=sha,
+                                          system_text=system, first_seen_at=now, last_seen_at=now, uses=1)
+    stmt = stmt.on_conflict_do_update(index_elements=["task_type", "prompt_version", "system_sha256"],
+                                      set_={"last_seen_at": now, "uses": AIPromptVersion.uses + 1})
     with session_scope() as db:
-        row = db.scalar(select(AIPromptVersion).where(AIPromptVersion.task_type == task_type,
-                                                      AIPromptVersion.prompt_version == (version or "unversioned"),
-                                                      AIPromptVersion.system_sha256 == sha))
-        if row is None:
-            db.add(AIPromptVersion(task_type=task_type, prompt_version=version or "unversioned", system_sha256=sha,
-                                   system_text=system, first_seen_at=now, last_seen_at=now, uses=1))
-        else:
-            row.last_seen_at, row.uses = now, row.uses + 1
+        db.execute(stmt)
 
 
 def _price_row(db, m: AIModel):
@@ -334,7 +338,8 @@ def _run(req: AIRequest, snapshot: list, route_params: dict, route_max, prompt_v
         # a gateway may ignore the off switch; the reserve is only a ceiling, unused tokens are not billed
         if want and ((mode == "on" and rp.get("on")) or rp.get("thinks_by_default")):
             want += REASONING_RESERVE_TOKENS
-        max_tokens = min(x for x in (want, route_max, snap["mmax"]) if x) if req.operation == "chat" else 0
+        limits = [x for x in (want, route_max, snap["mmax"]) if x]
+        max_tokens = min(limits) if (req.operation == "chat" and limits) else 0
         params = {**snap["mparams"], **(rp.get(mode) or {} if mode in ("off", "on") else {}), **route_params, **req.params}
         key = _idem_key(req, snap, params, max_tokens, req_hash, purpose)
         if not is_mock and req.use_cache and req.operation == "chat":
@@ -343,8 +348,18 @@ def _run(req: AIRequest, snapshot: list, route_params: dict, route_max, prompt_v
                 event("cache_hit", "identical request already paid: stored answer returned, nothing sent", req=req,
                       provider=cfg.name, model=model_name, ledger_id=hit.ledger_id)
                 return hit
-        est_in = estimate_tokens(prompt_text + "\n".join(req.inputs))
+        strict = req.strict_budget or bool(req.scope_limits) or purpose == "benchmark"
+        if strict and req.operation == "chat" and not max_tokens and not is_mock:
+            errors.append(f"{label}: no output limit, so the cost upper bound is unknown; not sent")
+            continue
+        if strict:
+            # upper bound, not an average: every token is at least one byte, plus chat template overhead
+            est_in = len((prompt_text + "\n".join(req.inputs)).encode()) + 16 * (len(req.messages) + 1) + 32
+        else:
+            est_in = estimate_tokens(prompt_text + "\n".join(req.inputs))
         pin, pout, _ = effective_prices(snap["pin"], snap["pout"], snap["pcached"], rules, est_in)
+        if strict and snap["preason"] is not None:
+            pout = max(Decimal(str(pout)), Decimal(str(snap["preason"])))
         est = _image_cost(rules, len(req.inputs), req.image_size) if req.operation == "image" else cost(est_in, max_tokens, pin, pout)
         price_snapshot = {"input": str(snap["pin"]), "output": str(snap["pout"]),
                           "cached": None if snap["pcached"] is None else str(snap["pcached"]),
@@ -361,14 +376,15 @@ def _run(req: AIRequest, snapshot: list, route_params: dict, route_max, prompt_v
                 locale=req.locale, job_id=req.job_id, currency=snap["currency"], estimated_cost=est, is_mock=is_mock,
                 prompt_version=prompt_version, request_hash=req_hash, fallback_index=idx, purpose=purpose,
                 price_id=snap["price_id"], price_snapshot=price_snapshot, attempt=attempt, first_attempt_id=first_id,
-                idempotency_key=None if is_mock else key,
+                idempotency_key=None if is_mock else key, scopes=sorted(req.scope_limits) or None,
             )
             first_id = first_id or ledger.id
             with session_scope() as db:
                 try:
                     # atomic: limits and the duplicate check run under one advisory lock, so parallel jobs can neither
                     # overrun a budget nor send the same paid request twice
-                    budget.reserve(db, ledger, dedup_minutes=dedup_minutes if not is_mock else 0)
+                    budget.reserve(db, ledger, dedup_minutes=dedup_minutes if not is_mock else 0,
+                                   scope_limits=req.scope_limits)
                 except BudgetExceeded as e:
                     db.rollback()
                     event("budget_block", str(e), severity="warning", req=req, provider=cfg.name, model=model_name)

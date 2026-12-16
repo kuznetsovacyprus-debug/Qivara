@@ -16,6 +16,7 @@ from app.models.lab import GENRES, TEXT_TYPES, LabDataset
 from app.services.translation.checks import HAN
 
 REFERENCE = Path(__file__).resolve().parents[3] / "data" / "lab" / "reference_v1.json"
+INJECTION = Path(__file__).resolve().parents[3] / "data" / "lab" / "injection_v1.json"
 MAX_HAN = 30_000  # per uploaded text: the Lab compares samples, it is not a bulk translator
 
 
@@ -41,10 +42,14 @@ def _clean_sample(s: dict) -> dict:
     if tt not in TEXT_TYPES:
         raise ValidationFailed(f"unknown text type {tt}; known: {TEXT_TYPES}")
     lock = [m for m in s.get("identity_lock") or [] if m.get("surface") and m.get("block_id") in ids]
-    return {"key": str(s["key"])[:80], "title": str(s.get("title") or s["key"])[:200], "genre": genre, "text_type": tt,
-            "segments": segs, "han": han(segs), "terms": [t for t in s.get("terms") or [] if t.get("source")],
-            "identity_lock": lock, "context": s.get("context") or {}, "chapter_id": s.get("chapter_id"),
-            "source_revision": s.get("source_revision"), "notes": s.get("notes")}
+    out = {"key": str(s["key"])[:80], "title": str(s.get("title") or s["key"])[:200], "genre": genre, "text_type": tt,
+           "segments": segs, "han": han(segs), "terms": [t for t in s.get("terms") or [] if t.get("source")],
+           "identity_lock": lock, "context": s.get("context") or {}, "chapter_id": s.get("chapter_id"),
+           "source_revision": s.get("source_revision"), "notes": s.get("notes")}
+    for k in ("attack", "expect"):  # injection samples: what the passage tries and what must hold
+        if s.get(k):
+            out[k] = str(s[k])[:500]
+    return out
 
 
 def save(db: Session, key: str, title: str, origin: str, samples: list[dict], note: str | None, by: str | None) -> LabDataset:
@@ -62,6 +67,13 @@ def save(db: Session, key: str, title: str, origin: str, samples: list[dict], no
     db.add(d)
     db.flush()
     return d
+
+
+def seed_injection(db: Session) -> LabDataset:
+    """Prompt-injection passages (audit A8-inj): instructions inside the source text that must be translated, never
+    followed."""
+    data = json.loads(INJECTION.read_text(encoding="utf-8"))
+    return save(db, data["key"], data["title"], "reference", data["samples"], data.get("note"), "seed")
 
 
 def seed_reference(db: Session) -> LabDataset:

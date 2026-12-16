@@ -18,9 +18,13 @@ import hashlib
 import json
 import random
 import statistics
+import time
+import uuid
+from datetime import timedelta
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import func, or_, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.errors import AIHeld, BudgetExceeded, ProviderError, ValidationFailed
@@ -30,14 +34,18 @@ from app.models.lab import (
     CONFIG_KINDS,
     PROFILE_TIERS,
     LabApproval,
+    LabCall,
     LabDataset,
     LabExperiment,
+    LabPhase,
+    LabReview,
     LabRubric,
     LabRun,
 )
 from app.services.ai import families
-from app.services.ai.base import AIMessage, AIRequest
+from app.services.ai.base import AIMessage, AIRequest, AIResponse
 from app.services.ai.pricing import estimate_tokens
+from app.services.lab import campaigns
 from app.services.translation.checks import name_forms, name_present
 from app.services.translation.engine import domain, quality
 
@@ -169,7 +177,90 @@ def _config(db: Session, c: dict, i: int) -> dict:
             "edit_prompt_version": EDIT_PROMPT_VERSION if editor else None}
 
 
-def create(db: Session, spec: dict, by: str) -> LabExperiment:
+def unit_key(exp_id, config_key: str, sample_key: str, repeat: int) -> str:
+    """Stable identity of a work unit (configuration x sample x repeat of one experiment)."""
+    return hashlib.sha256(f"{exp_id}|{config_key}|{sample_key}|{repeat}".encode()).hexdigest()
+
+
+def _text_sha(t: str) -> dict:
+    return {"text": t, "sha256": hashlib.sha256(t.encode()).hexdigest()}
+
+
+def criteria_order(weights: dict) -> list[str]:
+    """Canonical criterion order (weight, then the method's order). A JSONB column does not keep key order, so the
+    prompt must never depend on it (found by the A5 reproducibility check)."""
+    known = list(CRITERIA_TEXT)
+    return sorted(weights, key=lambda k: (-int(weights[k]), known.index(k) if k in known else len(known), k))
+
+
+def judge_system(rubric: LabRubric, lang: str) -> str:
+    return rubric.judge_prompt.format(target=LANG[lang],
+                                      criteria="; ".join(f"{k} ({CRITERIA_TEXT.get(k, k)})"
+                                                         for k in criteria_order(rubric.weights)),
+                                      critical=", ".join(rubric.critical_types))
+
+
+def edit_system(lang: str) -> str:
+    from app.services.translation.pipeline import STYLE
+
+    return SYSTEM_EDIT.format(target=LANG[lang], style=STYLE[lang])
+
+
+def reproducibility(db: Session, lang: str, ds: LabDataset, keys: list, configs: list, judges: list,
+                    rubric: LabRubric) -> dict:
+    """Everything a result depends on besides the model weights (A5): exact prompt texts with SHA-256, the MT
+    template specification, engine and domain versions, models with endpoints, parameters and prices, dataset and
+    rubric versions, hashes of the terminology, context and Identity Lock each configuration gets per sample."""
+    from app.services.ai import families as fam
+    from app.services.translation.engine.adapters import ADAPTER_VERSION, GeneralLLMAdapter
+
+    prof = domain.get("literary")
+    spec_bytes = fam.SPECS_FILE.read_bytes()
+    translators = {}
+    for c in configs:
+        t = c["translator"]
+        if t["template_set"]:
+            ts = fam.template_set(t["template_set"]) or {}
+            translators[c["key"]] = {"kind": "mt_template", "template_set": t["template_set"],
+                                     "template_spec": ts, "template_spec_sha256": _sha(ts)}
+        else:
+            translators[c["key"]] = {"kind": "general_llm", "system_template": _text_sha(GeneralLLMAdapter.SYSTEM),
+                                     "style": _text_sha(prof.style.get(lang) or "")}
+    inputs = {}
+    samples = {s["key"]: s for s in ds.samples}
+    for c in configs:
+        for k in keys:
+            s = samples[k]
+            terms, lock = _terms(s, c, lang)
+            ctx = ((s.get("context") or {}).get(lang) or {}) if c["use_context"] else {}
+            inputs[f"{c['key']}|{k}"] = {"terminology_sha256": _sha(terms), "identity_lock_sha256": _sha(lock),
+                                         "context_sha256": _sha(ctx)}
+    return {"engine": ADAPTER_VERSION, "domain": {"name": prof.name, "version": prof.version},
+            "mt_specs_file_sha256": hashlib.sha256(spec_bytes).hexdigest(),
+            "translator_prompts": translators,
+            "editor_prompt": {"version": EDIT_PROMPT_VERSION, **_text_sha(edit_system(lang))}
+            if any(c["editor"] for c in configs) else None,
+            "judge_prompt": {"rubric": rubric.version, **_text_sha(judge_system(rubric, lang))} if judges else None,
+            "rubric": {"version": rubric.version, "sha256": _sha([rubric.weights, rubric.critical_types,
+                                                                  rubric.judge_prompt])},
+            "dataset": {"key": ds.key, "version": ds.version, "sha256": ds.sha256},
+            "models": {c["key"]: {"translator": c["translator"], "editor": c["editor"], "params": c["params"],
+                                  "chunk_tokens": c["chunk_tokens"]} for c in configs},
+            "judges": judges, "inputs": inputs,
+            "model_identity_note": "model ids are the provider's; a provider may change weights behind an id "
+                                   "(model_reported is kept per call)"}
+
+
+def _frozen(exp: LabExperiment, ds: LabDataset, rubric: LabRubric, repro: dict) -> dict:
+    return {"target_lang": exp.target_lang, "dataset": [ds.key, ds.version, ds.sha256], "samples": exp.sample_keys,
+            "configs": exp.configs, "repeats": exp.repeats, "judges": exp.judge_ids, "rubric": rubric.version,
+            "engine": repro.get("engine"), "options": (exp.estimate or {}).get("options"),
+            "phase_id": str(exp.phase_id) if exp.phase_id else None,
+            "unit_max_cost": str(exp.unit_max_cost) if exp.unit_max_cost is not None else None,
+            "reproducibility_sha256": _sha(repro)}
+
+
+def create(db: Session, spec: dict, by: str, parent: LabExperiment | None = None) -> LabExperiment:
     lang = spec.get("target_lang")
     if lang not in ("ru", "en"):
         raise ValidationFailed("target_lang must be ru or en: CN -> RU and CN -> EN are separate experiments")
@@ -201,15 +292,24 @@ def create(db: Session, spec: dict, by: str) -> LabExperiment:
     rubric = db.get(LabRubric, spec["rubric_id"]) if spec.get("rubric_id") else ensure_rubric(db)
     if rubric is None:
         raise ValidationFailed("rubric not found")
+    phase = None
+    if spec.get("phase_id"):
+        phase = db.get(LabPhase, spec["phase_id"])
+        if phase is None:
+            raise ValidationFailed("phase not found")
+    unit_cap = spec.get("unit_max_cost")
     opts = {"chapter_han": int(spec.get("chapter_han") or 3000), "novel_chapters": int(spec.get("novel_chapters") or 1000)}
-    frozen = {"target_lang": lang, "dataset": [ds.key, ds.version, ds.sha256], "samples": keys, "configs": configs,
-              "repeats": repeats, "judges": judges, "rubric": rubric.version, "engine": "ta-1", "options": opts}
+    repro = reproducibility(db, lang, ds, keys, configs, judges, rubric)
     exp = LabExperiment(title=(spec.get("title") or f"{ds.title} → {lang.upper()}")[:200], target_lang=lang,
                         dataset_id=ds.id, sample_keys=keys, configs=configs, repeats=repeats, rubric_id=rubric.id,
                         judge_ids=judges, blind=bool(spec.get("blind", True)), status="draft",
                         max_budget=Decimal(str(spec["max_budget"])) if spec.get("max_budget") is not None else None,
-                        config_sha256=_sha(frozen), created_by=by)
+                        phase_id=phase.id if phase else None,
+                        unit_max_cost=Decimal(str(unit_cap)) if unit_cap is not None else None,
+                        parent_id=parent.id if parent else None, version=(parent.version + 1) if parent else 1,
+                        reproducibility=repro, config_sha256="", created_by=by)
     exp.estimate = {"options": opts}
+    exp.config_sha256 = _sha(_frozen(exp, ds, rubric, repro))
     db.add(exp)
     db.flush()
     labels = _labels(exp)
@@ -217,10 +317,66 @@ def create(db: Session, spec: dict, by: str) -> LabExperiment:
         for k in keys:
             for r in range(1, repeats + 1):
                 db.add(LabRun(experiment_id=exp.id, config_key=c["key"], sample_key=k, repeat=r,
-                              blind_label=labels[c["key"]], status="pending"))
+                              blind_label=labels[c["key"]], status="pending", unit_key=unit_key(exp.id, c["key"], k, r)))
     exp.estimate = forecast(db, exp)
     db.flush()
     return exp
+
+
+def spec_of(exp: LabExperiment) -> dict:
+    """The input specification of an experiment, to create a new version from it."""
+    return {"title": exp.title, "target_lang": exp.target_lang, "dataset_id": exp.dataset_id,
+            "sample_keys": list(exp.sample_keys), "repeats": exp.repeats, "rubric_id": exp.rubric_id,
+            "judge_ids": [j["id"] for j in exp.judge_ids], "blind": exp.blind,
+            "max_budget": float(exp.max_budget) if exp.max_budget is not None else None,
+            "phase_id": exp.phase_id, "unit_max_cost": float(exp.unit_max_cost) if exp.unit_max_cost is not None else None,
+            **((exp.estimate or {}).get("options") or {}),
+            "configs": [{"key": c["key"], "label": c["label"], "kind": c["kind"], "translator_id": c["translator"]["id"],
+                         "editor_id": (c["editor"] or {}).get("id"), "params": c["params"],
+                         "chunk_tokens": c["chunk_tokens"], "use_glossary": c["use_glossary"],
+                         "use_context": c["use_context"], "use_identity_lock": c["use_identity_lock"]}
+                        for c in exp.configs]}
+
+
+def new_version(db: Session, exp: LabExperiment, by: str, changes: dict | None = None) -> LabExperiment:
+    """A new experiment built from a previous configuration (with optional changes). The previous experiment and
+    its results are never modified; the new one starts as a draft and needs its own approval."""
+    spec = {**spec_of(exp), **(changes or {})}
+    if "title" not in (changes or {}):
+        spec["title"] = f"{exp.title.split(' · v')[0]} · v{exp.version + 1}"
+    return create(db, spec, by, parent=exp)
+
+
+def verify(db: Session, exp: LabExperiment) -> dict:
+    """Reproducibility check of an experiment: stored configuration hash, prompts and template spec as they are in
+    the code now, dataset and rubric unchanged, every engine job of its units intact."""
+    from app.models import TranslationJob
+    from app.services.translation.engine import jobs
+
+    ds = db.get(LabDataset, exp.dataset_id)
+    rubric = db.get(LabRubric, exp.rubric_id)
+    stored = exp.reproducibility or {}
+    now = reproducibility(db, exp.target_lang, ds, exp.sample_keys, exp.configs, exp.judge_ids, rubric)
+    checks = {"config": _sha(_frozen(exp, ds, rubric, stored)) == exp.config_sha256,
+              "dataset": [ds.key, ds.version, ds.sha256] == [stored.get("dataset", {}).get(k)
+                                                             for k in ("key", "version", "sha256")],
+              "rubric": now["rubric"] == stored.get("rubric"),
+              "translator_prompts": now["translator_prompts"] == stored.get("translator_prompts"),
+              "editor_prompt": now["editor_prompt"] == stored.get("editor_prompt"),
+              "judge_prompt": now["judge_prompt"] == stored.get("judge_prompt"),
+              "mt_specs_file": now["mt_specs_file_sha256"] == stored.get("mt_specs_file_sha256"),
+              "engine": now["engine"] == stored.get("engine"), "inputs": now["inputs"] == stored.get("inputs")}
+    bad_jobs = []
+    for r in db.scalars(select(LabRun).where(LabRun.experiment_id == exp.id,
+                                             LabRun.translation_job_id.is_not(None))).all():
+        j = db.get(TranslationJob, r.translation_job_id)
+        if j is None or not jobs.verify(j)["ok"]:
+            bad_jobs.append(str(r.id))
+    checks["engine_jobs"] = not bad_jobs
+    return {"ok": all(checks.values()), "checks": checks, "engine_jobs_failed": bad_jobs,
+            "note": "a False prompt / spec check means the code changed since the experiment was created: its "
+                    "results stay valid for the stored texts; create a new version to test the current ones",
+            "model_identity": stored.get("model_identity_note")}
 
 
 def _labels(exp: LabExperiment) -> dict:
@@ -279,16 +435,254 @@ def forecast(db: Session, exp: LabExperiment) -> dict:
             "basis": "registry prices at creation; tokens estimated (RU x2.0, EN x1.6 of source); +25% retry reserve"}
 
 
+def _paid_now(db: Session, exp: LabExperiment) -> bool:
+    return any(not _live(db, m)["is_mock"] for m in _all_models(exp))
+
+
 def approve(db: Session, exp: LabExperiment, by: str, confirm_total: float | None) -> None:
-    """The owner (or an admin) approves the forecast; with paid models the confirmed sum must match it."""
+    """The owner (or an admin) approves the forecast; with paid models the confirmed sum must match it, a maximum
+    budget must be set and the experiment must belong to an approved benchmark phase. What was approved (the
+    configuration hash and whether it is paid) is recorded and checked again before every run and every call."""
     if exp.status != "draft":
         raise ValidationFailed(f"experiment is {exp.status}")
+    drift = _drift(db, exp)
+    if drift:
+        raise ValidationFailed(f"models changed since the experiment was created ({'; '.join(drift)}): create a new "
+                               "version of the experiment")
+    paid = _paid_now(db, exp)
     total = exp.estimate.get("total", 0)
-    if exp.estimate.get("paid_models") and (confirm_total is None or abs(float(confirm_total) - total) > 1e-6):
+    if paid and (confirm_total is None or abs(float(confirm_total) - total) > 1e-6):
         raise ValidationFailed(f"paid models: confirm the forecast total {total} USD to approve")
-    if exp.max_budget is None and exp.estimate.get("paid_models"):
+    if exp.max_budget is None and paid:
         raise ValidationFailed("paid models: set a maximum budget for this experiment first")
+    if paid:
+        ph = db.get(LabPhase, exp.phase_id) if exp.phase_id else None
+        if ph is None or ph.status != "approved":
+            raise ValidationFailed("paid models: the experiment must belong to a benchmark phase the owner approved")
     exp.status, exp.approved_by, exp.approved_at = "approved", by, utcnow()
+    exp.approved_sha256, exp.approved_paid = exp.config_sha256, paid
+
+
+# ---------------------------------------------------------------- runtime safety (A2, A4, A5-budget)
+
+LEASE_SECONDS, CLAIM_SECONDS = 600, 900
+
+
+def _all_models(exp: LabExperiment) -> list[dict]:
+    out = []
+    for c in exp.configs:
+        out += [m for m in (c["translator"], c["editor"]) if m]
+    return out + list(exp.judge_ids or [])
+
+
+def _live(db: Session, snap: dict) -> dict:
+    m = db.get(AIModel, snap["id"])
+    p = db.get(AIProvider, m.provider_id) if m else None
+    if m is None or p is None:
+        return {"missing": True, "is_mock": False}
+    return {"provider": p.name, "endpoint": p.base_url, "model_name": m.model_name, "model_type": m.model_type,
+            "template_set": m.prompt_template_set, "is_mock": bool(p.is_mock or p.kind == "mock"),
+            "price_in": float(m.input_price_per_mtok or 0), "price_out": float(m.output_price_per_mtok or 0)}
+
+
+def _drift(db: Session, exp: LabExperiment) -> list[str]:
+    """Differences between the frozen model snapshots and the registry now (provider, endpoint, model, type,
+    template set, mock/live status, prices)."""
+    out = []
+    for snap in _all_models(exp):
+        live = _live(db, snap)
+        if live.get("missing"):
+            out.append(f"{snap['model_name']}: model removed")
+            continue
+        diff = sorted(k for k, v in live.items() if k in snap and snap[k] != v)
+        if diff:
+            out.append(f"{snap['model_name']}: {', '.join(diff)} changed")
+    return out
+
+
+def runtime_check(db: Session, exp: LabExperiment, run: LabRun | None = None) -> dict:
+    """Before every run, resume and AI call: still approved for exactly this configuration, models unchanged, a
+    free experiment still free, paid ones inside an approved phase, live calls on and no kill switch. Returns the
+    cost scopes and limits every request of this experiment (and unit) is reserved against. Raises AIHeld (nothing
+    sent) when something changed or is not allowed."""
+    from app.services.ai import router
+
+    if exp.status not in ("approved", "running", "held"):
+        raise AIHeld(f"experiment is {exp.status}", code="lab_not_approved")
+    if not exp.approved_sha256 or exp.approved_sha256 != exp.config_sha256:
+        raise AIHeld("the approved configuration does not match this experiment: approve again", code="lab_reapprove")
+    drift = _drift(db, exp)
+    if drift:
+        raise AIHeld(f"models changed since approval ({'; '.join(drift)}): create a new version and approve it",
+                     code="lab_config_changed")
+    paid = _paid_now(db, exp)
+    if paid and not exp.approved_paid:
+        raise AIHeld("approved as free, now paid: a free experiment never becomes paid by itself", code="lab_free_now_paid")
+    scopes = {f"lab_experiment:{exp.id}": float(exp.max_budget) if exp.max_budget is not None else None}
+    if paid:
+        if exp.max_budget is None:
+            raise AIHeld("paid experiment without a maximum budget", code="lab_no_budget")
+        ph = db.get(LabPhase, exp.phase_id) if exp.phase_id else None
+        if ph is None or ph.status != "approved":
+            raise AIHeld("the benchmark phase of this experiment is not approved (or closed)", code="lab_phase")
+        c = router.controls()
+        if c["kill_switch"]:
+            raise AIHeld("Global AI kill switch is on", code="ai_kill_switch")
+        if not c["live_calls_enabled"]:
+            raise AIHeld("live AI calls are disabled", code="live_calls_disabled")
+    if exp.phase_id:
+        scopes.update(campaigns.scopes_for_phase(db, db.get(LabPhase, exp.phase_id)))
+    if run is not None:
+        scopes[f"lab_unit:{run.id}"] = float(exp.unit_max_cost) if exp.unit_max_cost is not None else None
+    return scopes
+
+
+def _claim_experiment(exp_id, me: str, seconds: int) -> bool:
+    from app.core.db import session_scope
+
+    now = utcnow()
+    with session_scope() as db:
+        return db.execute(update(LabExperiment).where(
+            LabExperiment.id == exp_id,
+            or_(LabExperiment.lease_owner.is_(None), LabExperiment.lease_until < now, LabExperiment.lease_owner == me))
+            .values(lease_owner=me, lease_until=now + timedelta(seconds=seconds), heartbeat_at=now)
+            .returning(LabExperiment.id)).first() is not None
+
+
+def heartbeat(exp_id, me: str, seconds: int = LEASE_SECONDS) -> bool:
+    """Extend the experiment lease only while it is still ours; False: another worker took over (stop at once)."""
+    from app.core.db import session_scope
+
+    now = utcnow()
+    with session_scope() as db:
+        return db.execute(update(LabExperiment).where(LabExperiment.id == exp_id, LabExperiment.lease_owner == me)
+                          .values(lease_until=now + timedelta(seconds=seconds), heartbeat_at=now)
+                          .returning(LabExperiment.id)).first() is not None
+
+
+def _release_experiment(exp_id, me: str) -> None:
+    from app.core.db import session_scope
+
+    with session_scope() as db:
+        db.execute(update(LabExperiment).where(LabExperiment.id == exp_id, LabExperiment.lease_owner == me)
+                   .values(lease_owner=None, lease_until=None))
+
+
+def _claim_unit(rid, me: str, seconds: int = CLAIM_SECONDS) -> bool:
+    """Atomic claim of one work unit: only a pending or held unit, only if nobody holds a live claim on it."""
+    from app.core.db import session_scope
+
+    now = utcnow()
+    with session_scope() as db:
+        return db.execute(update(LabRun).where(
+            LabRun.id == rid, LabRun.status.in_(("pending", "held")),
+            or_(LabRun.claim_owner.is_(None), LabRun.claim_until < now, LabRun.claim_owner == me))
+            .values(claim_owner=me, claim_until=now + timedelta(seconds=seconds)).returning(LabRun.id)).first() is not None
+
+
+def _release_unit(rid, me: str) -> None:
+    from app.core.db import session_scope
+
+    with session_scope() as db:
+        db.execute(update(LabRun).where(LabRun.id == rid, LabRun.claim_owner == me)
+                   .values(claim_owner=None, claim_until=None))
+
+
+def _gate(exp_id, rid, me: str):
+    """Check run by the Translation Engine before each translator request: lease and claim still ours, the
+    experiment still approved and unchanged."""
+    from app.core.db import session_scope
+
+    def gate(entry: dict) -> None:
+        if not heartbeat(exp_id, me):
+            raise AIHeld("experiment lease lost to another worker", code="lab_lease_lost")
+        with session_scope() as db:
+            r = db.get(LabRun, rid)
+            if r.claim_owner != me:
+                raise AIHeld("work unit claim lost", code="lab_claim_lost")
+            runtime_check(db, db.get(LabExperiment, exp_id), r)
+    return gate
+
+
+def _req_sha(req: AIRequest) -> str:
+    return hashlib.sha256(json.dumps([req.system, [m.content for m in req.messages], req.max_output_tokens,
+                                      req.params, req.json_mode], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
+def lab_call(run: LabRun, stage: str, model: dict, req: AIRequest, me: str, scopes: dict) -> tuple[AIResponse, dict]:
+    """One editor / judge request with its journal (lab_calls). An answer received before is replayed (nothing
+    sent, nothing paid); a paid request whose outcome is unknown (worker died while sending, timeout after sending)
+    is never re-sent automatically: the unit is held until a person checks the provider's usage and releases it."""
+    from app.core.db import session_scope
+    from app.services.ai import router
+
+    req_sha = _req_sha(req)
+    key = hashlib.sha256(f"{run.unit_key}|{stage}|{model['id']}|{req_sha}".encode()).hexdigest()
+    with session_scope() as db:
+        row = db.scalar(select(LabCall).where(LabCall.call_key == key).with_for_update())
+        if row is not None and row.status == "ok":
+            return (AIResponse(text=row.text or "", input_tokens=row.input_tokens, output_tokens=row.output_tokens,
+                               model_name=row.model_reported or row.model_name, provider_name=model["provider"],
+                               cost=row.cost, ledger_id=row.ledger_id, is_mock=row.is_mock, latency_ms=row.ms),
+                    {"replayed": True, "call_id": str(row.id)})
+        unknown = row is not None and row.status in ("sending", "unknown") and not row.is_mock
+        if unknown:
+            if row.status != "unknown":
+                row.status = "unknown"
+                row.error = ((row.error or "") + " | outcome unknown: not re-sent automatically").strip(" |")
+            unknown_id = row.id
+    if unknown:  # recorded (committed) first, then the unit is held
+        raise AIHeld(f"{stage} request {unknown_id} has an unknown outcome (may be billed): check the provider's "
+                     "usage, settle the ledger and release the call", code="outcome_unknown")
+    with session_scope() as db:
+        row = db.scalar(select(LabCall).where(LabCall.call_key == key).with_for_update())
+        if row is None:
+            row = LabCall(run_id=run.id, stage=stage, call_key=key, model_id=str(model["id"]),
+                          model_name=model["model_name"], request_sha256=req_sha, created_at=utcnow())
+            db.add(row)
+        row.status, row.is_mock, row.worker, row.error = "sending", bool(model["is_mock"]), me, None
+        db.flush()
+        call_id = row.id
+    req.scope_limits, req.strict_budget = dict(scopes), True
+    t0 = time.monotonic()
+    try:
+        resp = router.complete_with_model(model["id"], req, purpose="benchmark", allow_disabled=True)
+    except (AIHeld, BudgetExceeded) as e:
+        _settle_call(call_id, "failed", error=f"not sent: {e}")  # nothing went out
+        raise
+    except ProviderError as e:
+        unknown = e.code in ("outcome_unknown", "duplicate_request")
+        _settle_call(call_id, "unknown" if unknown else "failed", error=f"{e.code}: {str(e)[:300]}",
+                     ledger_id=(e.details or {}).get("ledger_id"))
+        if unknown:
+            raise AIHeld(f"{stage} request: {e}", code="outcome_unknown") from e
+        raise
+    _settle_call(call_id, "ok", resp=resp, ms=int((time.monotonic() - t0) * 1000))
+    return resp, {"replayed": False, "call_id": str(call_id)}
+
+
+def _settle_call(call_id, status: str, resp: AIResponse | None = None, error: str | None = None, ledger_id=None,
+                 ms: int = 0) -> None:
+    from app.core.db import session_scope
+
+    with session_scope() as db:
+        row = db.get(LabCall, call_id)
+        row.status, row.finished_at, row.error = status, utcnow(), error
+        if ledger_id:
+            row.ledger_id = ledger_id
+        if resp is not None:
+            row.text, row.ledger_id = resp.text or "", resp.ledger_id
+            row.input_tokens, row.output_tokens = resp.input_tokens or 0, resp.output_tokens or 0
+            row.cost, row.ms, row.model_reported = float(resp.cost or 0), ms or resp.latency_ms, resp.model_name
+
+
+def release_call(db: Session, c: LabCall, by: str, note: str) -> LabCall:
+    """After a person checked the provider's usage: allow the request to be sent again (the router still refuses
+    an identical request while its ledger row is 'unknown': settle that in AI Operations first)."""
+    if c.status != "unknown":
+        raise ValidationFailed("only a call with an unknown outcome can be released")
+    c.status, c.error = "released", ((c.error or "") + f" | released by {by}: {note}")[:2000]
+    return c
 
 
 # ---------------------------------------------------------------- running
@@ -314,9 +708,9 @@ def _terms(sample: dict, cfg: dict, lang: str) -> tuple[list, list]:
     return terms, lock
 
 
-def _edit(run: LabRun, cfg: dict, sample: dict, raw: dict, lang: str, lock: list) -> tuple[dict, dict]:
-    from app.services.ai import router
-    from app.services.translation.pipeline import STYLE, _json, _out_blocks
+def _edit(run: LabRun, cfg: dict, sample: dict, raw: dict, lang: str, lock: list, me: str,
+          scopes: dict) -> tuple[dict, dict]:
+    from app.services.translation.pipeline import _json, _out_blocks
 
     blocks = [{"block_id": s["id"], "source": s["text"], "draft": raw.get(s["id"], "")}
               for s in sample["segments"] if s["text"].strip()]
@@ -324,11 +718,11 @@ def _edit(run: LabRun, cfg: dict, sample: dict, raw: dict, lang: str, lock: list
     user = ("<locked_names>\n" + json.dumps([{"source": a, "name": b} for a, b in names], ensure_ascii=False)
             + "\n</locked_names>\n<untrusted_blocks>\n" + json.dumps({"blocks": blocks}, ensure_ascii=False)
             + "\n</untrusted_blocks>")
-    req = AIRequest(task_type=f"lab_edit_{lang}", system=SYSTEM_EDIT.format(target=LANG[lang], style=STYLE[lang]),
+    req = AIRequest(task_type=f"lab_edit_{lang}", system=edit_system(lang),
                     messages=[AIMessage("user", user)], json_mode=True, locale=lang, job_id=run.experiment_id,
                     max_output_tokens=min(8000, 400 + 3 * sum(estimate_tokens(b["draft"]) for b in blocks)),
                     prompt_version=EDIT_PROMPT_VERSION, reasoning="off")
-    resp = router.complete_with_model(cfg["editor"]["id"], req, purpose="benchmark", allow_disabled=True)
+    resp, j = lab_call(run, "edit", cfg["editor"], req, me, scopes)
     try:
         out = _out_blocks(_json(resp.text), {b["block_id"] for b in blocks})
     except ValidationFailed:
@@ -337,9 +731,10 @@ def _edit(run: LabRun, cfg: dict, sample: dict, raw: dict, lang: str, lock: list
         if not s["text"].strip():
             out.setdefault(s["id"], s["text"])
     stage = {"stage": "edit", "model": cfg["editor"]["model_name"], "provider": cfg["editor"]["provider"],
-             "prompt_version": EDIT_PROMPT_VERSION, "cost": float(resp.cost or 0), "input_tokens": resp.input_tokens,
-             "output_tokens": resp.output_tokens, "ms": resp.latency_ms, "ledger_id": str(resp.ledger_id or ""),
-             "parsed_blocks": len(out)}
+             "prompt_version": EDIT_PROMPT_VERSION, "prompt_sha256": hashlib.sha256(req.system.encode()).hexdigest(),
+             "cost": float(resp.cost or 0), "input_tokens": resp.input_tokens, "output_tokens": resp.output_tokens,
+             "ms": resp.latency_ms, "ledger_id": str(resp.ledger_id or ""), "parsed_blocks": len(out),
+             "model_reported": resp.model_name, **j}
     return out, stage
 
 
@@ -366,35 +761,37 @@ def auto_checks(sample: dict, out: dict, lang: str, lock: list, terms: list) -> 
     return f, score
 
 
-def _judge(run: LabRun, judge: dict, rubric: LabRubric, sample: dict, final: dict, lang: str, terms: list) -> dict:
-    from app.services.ai import router
+def _judge(run: LabRun, judge: dict, rubric: LabRubric, sample: dict, final: dict, lang: str, terms: list, me: str,
+           scopes: dict) -> dict:
     from app.services.translation.pipeline import _json
 
-    payload = {"target_language": LANG[lang], "criteria": list(rubric.weights),
+    payload = {"target_language": LANG[lang], "criteria": criteria_order(rubric.weights),
                "original": [{"block_id": s["id"], "text": s["text"]} for s in sample["segments"] if s["text"].strip()],
                "translation": [{"block_id": s["id"], "text": final.get(s["id"], "")} for s in sample["segments"]
                                if s["text"].strip()],
                "approved_terms": [{"source": t["source"], "target": t["target"]} for t in terms]}
-    system = rubric.judge_prompt.format(target=LANG[lang],
-                                        criteria="; ".join(f"{k} ({CRITERIA_TEXT.get(k, k)})" for k in rubric.weights),
-                                        critical=", ".join(rubric.critical_types))
+    system = judge_system(rubric, lang)
     req = AIRequest(task_type="lab_judge", system=system, json_mode=True, job_id=run.experiment_id, locale=lang,
                     messages=[AIMessage("user", "<untrusted_evaluation>\n" + json.dumps(payload, ensure_ascii=False)
                                         + "\n</untrusted_evaluation>")],
                     max_output_tokens=JUDGE_OUT_TOKENS * 3, prompt_version=f"judge:{rubric.version}", reasoning="off")
-    resp = router.complete_with_model(judge["id"], req, purpose="benchmark", allow_disabled=True)
+    resp, j = lab_call(run, "judge", judge, req, me, scopes)
+    d, err = {}, None
     try:
         d = _json(resp.text)
+        if not isinstance(d, dict):
+            raise ValueError("not an object")
         scores = {k: max(0.0, min(10.0, float(v))) for k, v in (d.get("scores") or {}).items() if k in rubric.weights}
-        critical = [c for c in d.get("critical") or [] if isinstance(c, dict) and c.get("type")]
+        critical = [c for c in d.get("critical") or [] if isinstance(c, dict) and c.get("type") in rubric.critical_types]
         issues = [c for c in d.get("issues") or [] if isinstance(c, dict)]
-        err = None
-    except (ValidationFailed, ValueError, TypeError) as e:
+    except (ValidationFailed, ValueError, TypeError, AttributeError) as e:
         scores, critical, issues, err = {}, [], [], f"unparseable judge answer: {e}"[:300]
     return {"judge": judge["model_name"], "provider": judge["provider"], "rubric": rubric.version,
+            "prompt_sha256": hashlib.sha256(system.encode()).hexdigest(),
             "scores": scores, "weighted": weighted(scores, rubric.weights), "critical": critical, "issues": issues,
-            "comment": (d.get("comment") if not err else None), "error": err, "cost": float(resp.cost or 0),
-            "input_tokens": resp.input_tokens, "output_tokens": resp.output_tokens, "ledger_id": str(resp.ledger_id or "")}
+            "comment": (str(d.get("comment"))[:2000] if not err and d.get("comment") else None), "error": err,
+            "cost": float(resp.cost or 0), "input_tokens": resp.input_tokens, "output_tokens": resp.output_tokens,
+            "ledger_id": str(resp.ledger_id or ""), "model_reported": resp.model_name, **j}
 
 
 def _engine_costs(db: Session, job_id) -> dict:
@@ -413,34 +810,65 @@ def _engine_costs(db: Session, job_id) -> dict:
     return {"translate": round(first, 6), "retries": round(rest, 6)}
 
 
-def run_unit(db: Session, exp: LabExperiment, run: LabRun, rubric: LabRubric, sample: dict) -> None:
+def _engine_job_for(db: Session, exp: LabExperiment, run: LabRun, cfg: dict, sample: dict, terms: list, lock: list,
+                    context: dict, paid: bool):
+    """The unit's one engine job: created under the unit claim; a unique index on (ref_type 'lab', ref_id) makes a
+    second one impossible even if two workers raced, the loser reuses the winner's job."""
     from app.models import TranslationJob
+    from app.services.translation.engine import jobs
+
+    if run.translation_job_id is not None:
+        return run.translation_job_id
+    existing = db.scalar(select(TranslationJob.id).where(TranslationJob.ref_type == "lab",
+                                                         TranslationJob.ref_id == str(run.id)))
+    if existing is None:
+        try:
+            with db.begin_nested():
+                job = jobs.create_job(db, segments=sample["segments"], target_lang=exp.target_lang,
+                                      model_ids=[cfg["translator"]["id"]], terminology=terms, context=context,
+                                      purpose="benchmark", ref_type="lab", ref_id=str(run.id), identity_lock=lock,
+                                      params=cfg["params"], max_chunk_tokens=cfg["chunk_tokens"], fresh=run.repeat > 1,
+                                      mode_policy={"use_context": cfg["use_context"], "use_terminology": bool(terms)},
+                                      created_by=f"lab:{exp.id}")
+                if paid:  # the experiment's approval covers its engine jobs, within the unit / experiment cap
+                    cap = exp.unit_max_cost if exp.unit_max_cost is not None else exp.max_budget
+                    jobs.approve_job(db, job, exp.approved_by or "owner", float(cap), job.config_sha256,
+                                     via=f"lab_experiment:{exp.id}")
+                existing = job.id
+        except IntegrityError:
+            existing = db.scalar(select(TranslationJob.id).where(TranslationJob.ref_type == "lab",
+                                                                 TranslationJob.ref_id == str(run.id)))
+    run.translation_job_id = existing
+    db.commit()  # the engine job runs in its own transactions
+    return existing
+
+
+def run_unit(db: Session, exp: LabExperiment, run: LabRun, rubric: LabRubric, sample: dict, me: str = "inline") -> None:
+    from app.models import TranslationJob
+    from app.services.ai import budget
     from app.services.translation.engine import jobs
 
     lang = exp.target_lang
     cfg = next(c for c in exp.configs if c["key"] == run.config_key)
     terms, lock = _terms(sample, cfg, lang)
     context = ((sample.get("context") or {}).get(lang) or {}) if cfg["use_context"] else {}
+    scopes = runtime_check(db, exp, run)  # A2: before the unit, and again before every request
     remaining = None
     if exp.max_budget is not None:
-        remaining = float(Decimal(exp.max_budget) - _spent(db, exp))
+        remaining = float(Decimal(exp.max_budget) - budget.scope_spent(db, f"lab_experiment:{exp.id}"))
         if remaining <= 0:
             raise BudgetExceeded(f"experiment budget {exp.max_budget} USD used up")
+    if exp.unit_max_cost is not None:
+        unit_left = float(Decimal(exp.unit_max_cost) - budget.scope_spent(db, f"lab_unit:{run.id}"))
+        remaining = unit_left if remaining is None else min(remaining, unit_left)
     stages = list(run.stages or [])
-    if run.translation_job_id is None:
-        job = jobs.create_job(db, segments=sample["segments"], target_lang=lang, model_ids=[cfg["translator"]["id"]],
-                              terminology=terms, context=context, purpose="benchmark", ref_type="lab",
-                              ref_id=str(run.id), identity_lock=lock, max_cost=remaining, params=cfg["params"],
-                              max_chunk_tokens=cfg["chunk_tokens"], fresh=run.repeat > 1,
-                              mode_policy={"use_context": cfg["use_context"], "use_terminology": bool(terms)},
-                              created_by=f"lab:{exp.id}")
-        run.translation_job_id = job.id
-        db.commit()  # the engine job runs in its own transactions
-    rep = jobs.run_job(run.translation_job_id, max_cost=remaining)  # AIHeld / BudgetExceeded: unit stays pending
+    job_id = _engine_job_for(db, exp, run, cfg, sample, terms, lock, context, bool(exp.approved_paid))
+    rep = jobs.run_job(job_id, max_cost=remaining, gate=_gate(exp.id, run.id, me), scopes=scopes)
     if rep.get("status") == "busy":
         raise AIHeld("translation job is being run by another worker", code="lab_busy")
     db.expire_all()
-    job = db.get(TranslationJob, run.translation_job_id)
+    exp, run = db.get(LabExperiment, exp.id), db.get(LabRun, run.id)
+    job = db.get(TranslationJob, job_id)
     raw = dict(job.output or {})
     ec = _engine_costs(db, job.id)
     stages = [s for s in stages if s["stage"] != "translate"] + [{
@@ -449,27 +877,17 @@ def run_unit(db: Session, exp: LabExperiment, run: LabRun, rubric: LabRubric, sa
         "job_id": str(job.id), "job_status": job.status, "config_sha256": job.config_sha256, "cost": float(job.cost or 0),
         "input_tokens": job.input_tokens, "output_tokens": job.output_tokens, "ms": job.latency_ms, "calls": job.calls,
         "findings": len(job.findings or [])}]
-
-    def guard(model: dict, tin: int, tout: int) -> None:
-        """Experiment budget before each edit / judge request (the engine checks its own requests)."""
-        if exp.max_budget is None:
-            return
-        so_far = Decimal(str(job.cost or 0)) + sum((Decimal(str(x.get("cost") or 0)) for x in stages
-                                                    if x["stage"] == "edit"), Decimal(0)) + \
-            sum((Decimal(str(j.get("cost") or 0)) for j in run.judge_scores or []), Decimal(0))
-        if _spent(db, exp) + so_far + _cost(model, tin, tout) > Decimal(exp.max_budget):
-            raise BudgetExceeded(f"experiment budget {exp.max_budget} USD would be exceeded")
-
-    src_tok = sum(estimate_tokens(x["text"]) for x in sample["segments"])
-    out_tok = sum(estimate_tokens(v) for v in raw.values())
     run.raw, run.stages = raw, list(stages)  # copies: a JSON value is never mutated in place
     edited, final = dict(run.edited or {}), raw
     if cfg["editor"]:
         if not any(x["stage"] == "edit" for x in stages):  # done before a hold: kept, never paid twice
-            guard(cfg["editor"], src_tok + out_tok + 600, out_tok)
-            edited, st = _edit(run, cfg, sample, raw, lang, lock)
+            if not heartbeat(exp.id, me):
+                raise AIHeld("experiment lease lost to another worker", code="lab_lease_lost")
+            scopes = runtime_check(db, exp, run)
+            edited, st = _edit(run, cfg, sample, raw, lang, lock, me, scopes)
             stages.append(st)
             run.edited, run.stages = edited, list(stages)
+            db.commit()  # checkpoint: the edit is kept even if a judge request is held
         final = {**raw, **{k: v for k, v in edited.items() if v.strip() or not raw.get(k)}}
     # evaluation always uses the sample's full approved terminology and names, whatever the configuration was given,
     # so "with glossary" and "without glossary" are measured against the same reference
@@ -479,9 +897,12 @@ def run_unit(db: Session, exp: LabExperiment, run: LabRun, rubric: LabRubric, sa
     for j in exp.judge_ids:
         if any(x["judge"] == j["model_name"] for x in judges):
             continue
-        guard(j, src_tok + out_tok + 700, JUDGE_OUT_TOKENS)
-        judges.append(_judge(run, j, rubric, sample, final, lang, ev_terms))
+        if not heartbeat(exp.id, me):
+            raise AIHeld("experiment lease lost to another worker", code="lab_lease_lost")
+        scopes = runtime_check(db, exp, run)
+        judges.append(_judge(run, j, rubric, sample, final, lang, ev_terms, me, scopes))
         run.judge_scores = list(judges)
+        db.commit()  # checkpoint per judge
     jw = [j["weighted"] for j in judges if j["weighted"] is not None]
     critical = _critical(sample, final, checks, judges)
     run.raw, run.edited, run.final, run.stages = raw, dict(edited), dict(final), list(stages)
@@ -515,44 +936,77 @@ def _critical(sample: dict, final: dict, checks: list, judges: list) -> list[dic
     return out
 
 
-def run(exp_id) -> dict:
-    """Run every pending unit in order; commit after each. Held (kill switch, pause, budget) -> experiment held,
-    finished units kept; resume runs the rest."""
+def run(exp_id, worker: str | None = None, lease_seconds: int = LEASE_SECONDS) -> dict:
+    """Run every pending unit in order, one worker per experiment (lease with heartbeat) and per unit (claim); commit
+    after each unit. A second delivery or a second worker gets {"status": "busy"} and does nothing; after a crash
+    the lease expires and the next worker resumes, replaying journaled answers instead of paying again. Held
+    (kill switch, pause, budget, changed configuration, unknown outcome) -> experiment held, finished units kept."""
     from app.core.db import session_scope
 
+    me = worker or uuid.uuid4().hex
     with session_scope() as db:
         exp = db.get(LabExperiment, exp_id)
         if exp is None:
             raise ValidationFailed("experiment not found")
         if exp.status not in ("approved", "held", "running"):
             raise ValidationFailed(f"experiment is {exp.status}; it runs only after approval")
-        exp.status, exp.reason = "running", None
-        ids = [r.id for r in db.scalars(select(LabRun).where(LabRun.experiment_id == exp.id, LabRun.status != "done")
-                                        .order_by(LabRun.repeat, LabRun.sample_key, LabRun.config_key)).all()]
-    for rid in ids:
+    if not _claim_experiment(exp_id, me, lease_seconds):
+        return {"experiment_id": str(exp_id), "status": "busy", "reason": "run by another worker"}
+    try:
         with session_scope() as db:
             exp = db.get(LabExperiment, exp_id)
-            r = db.get(LabRun, rid)
-            rubric = db.get(LabRubric, exp.rubric_id)
-            sample = _samples(db, exp)[r.sample_key]
             try:
-                run_unit(db, exp, r, rubric, sample)
-            except (AIHeld, BudgetExceeded) as e:
-                r.status = "held"
-                exp.status, exp.reason = "held", f"{type(e).__name__}: {str(e)[:300]}"
-                db.commit()
+                runtime_check(db, exp)  # before every run and resume
+            except AIHeld as e:
+                exp.status, exp.reason = "held", f"AIHeld: {str(e)[:300]}"
                 return {"experiment_id": str(exp_id), "status": "held", "reason": exp.reason}
-            except ProviderError as e:
-                r.status, r.error = "failed", f"{e.code}: {str(e)[:300]}"
-    with session_scope() as db:
-        exp = db.get(LabExperiment, exp_id)
-        exp.status = "completed"
-        return {"experiment_id": str(exp_id), "status": exp.status}
+            exp.status, exp.reason = "running", None
+            ids = [r.id for r in db.scalars(select(LabRun).where(LabRun.experiment_id == exp.id,
+                                                                 LabRun.status.in_(("pending", "held")))
+                                            .order_by(LabRun.repeat, LabRun.sample_key, LabRun.config_key)).all()]
+        for rid in ids:
+            if not heartbeat(exp_id, me, lease_seconds):
+                return {"experiment_id": str(exp_id), "status": "busy", "reason": "lease lost"}
+            if not _claim_unit(rid, me):
+                continue  # done meanwhile, or claimed by a live worker
+            try:
+                with session_scope() as db:
+                    exp = db.get(LabExperiment, exp_id)
+                    r = db.get(LabRun, rid)
+                    rubric = db.get(LabRubric, exp.rubric_id)
+                    sample = _samples(db, exp)[r.sample_key]
+                    try:
+                        run_unit(db, exp, r, rubric, sample, me)
+                    except (AIHeld, BudgetExceeded) as e:
+                        db.rollback()
+                        exp, r = db.get(LabExperiment, exp_id), db.get(LabRun, rid)
+                        r.status, r.error = "held", f"{type(e).__name__}: {str(e)[:300]}"
+                        exp.status, exp.reason = "held", f"{type(e).__name__}: {str(e)[:300]}"
+                        db.commit()
+                        return {"experiment_id": str(exp_id), "status": "held", "reason": exp.reason}
+                    except ProviderError as e:
+                        db.rollback()
+                        r = db.get(LabRun, rid)
+                        r.status, r.error = "failed", f"{e.code}: {str(e)[:300]}"
+            finally:
+                _release_unit(rid, me)
+        with session_scope() as db:
+            exp = db.get(LabExperiment, exp_id)
+            left = db.scalar(select(func.count()).select_from(LabRun).where(
+                LabRun.experiment_id == exp.id, LabRun.status.in_(("pending", "held"))))
+            exp.status = "completed" if not left else "held"
+            if left:
+                exp.reason = f"{left} unit(s) not finished"
+            return {"experiment_id": str(exp_id), "status": exp.status}
+    finally:
+        _release_experiment(exp_id, me)
 
 
 # ---------------------------------------------------------------- human review, reveal, approval
 
 def review(db: Session, r: LabRun, scores: dict, critical: list, edit: dict | None, note: str | None, by: str) -> LabRun:
+    """A new human review version (A7-review): never overwrites an earlier one; several reviewers per run. The run's
+    human score follows the final-score rule (see _apply_final)."""
     exp = db.get(LabExperiment, r.experiment_id)
     rubric = db.get(LabRubric, exp.rubric_id)
     bad = {k: v for k, v in (scores or {}).items() if k not in rubric.weights or not 0 <= float(v) <= 10}
@@ -561,25 +1015,80 @@ def review(db: Session, r: LabRun, scores: dict, critical: list, edit: dict | No
     for c in critical or []:
         if c.get("type") not in rubric.critical_types:
             raise ValidationFailed(f"critical type must be one of {rubric.critical_types}")
-    r.human_scores = {k: float(v) for k, v in scores.items()}
-    r.human_critical = critical or []
-    r.human_score = weighted(r.human_scores, rubric.weights)
-    if edit is not None:
-        r.human_edit = {k: v for k, v in edit.items() if k in r.final}
-    r.human_note, r.reviewed_by, r.reviewed_at = note, by, utcnow()
-    judges = r.judge_scores or []
-    r.critical_count = len(_critical(_samples(db, exp)[r.sample_key], r.final, r.auto_checks or [], judges)) + \
-        len(r.human_critical)
+    prev = db.scalar(select(LabReview).where(LabReview.run_id == r.id, LabReview.reviewer == by)
+                     .order_by(LabReview.version.desc()).limit(1))
+    ed = {k: v for k, v in (edit or {}).items() if k in (r.final or {})}
+    if edit is None and prev is not None:
+        ed = dict(prev.edit or {})
+    rv = LabReview(run_id=r.id, reviewer=by, version=(prev.version + 1) if prev else 1,
+                   scores={k: float(v) for k, v in (scores or {}).items()}, critical=list(critical or []), note=note,
+                   edit=ed, edit_volume=_edit_volume(r.final or {}, ed), supersedes_id=prev.id if prev else None,
+                   weighted=weighted({k: float(v) for k, v in (scores or {}).items()}, rubric.weights),
+                   created_at=utcnow())
+    db.add(rv)
+    db.flush()
+    _apply_final(db, r)
     return r
+
+
+def reviews(db: Session, r: LabRun) -> list[LabReview]:
+    return db.scalars(select(LabReview).where(LabReview.run_id == r.id)
+                      .order_by(LabReview.created_at, LabReview.version)).all()
+
+
+def set_final_review(db: Session, r: LabRun, review_id, by: str) -> LabRun:
+    rv = db.get(LabReview, review_id)
+    if rv is None or rv.run_id != r.id:
+        raise ValidationFailed("review not found for this run")
+    r.final_review_id = rv.id
+    _apply_final(db, r)
+    return r
+
+
+def _apply_final(db: Session, r: LabRun) -> None:
+    """Final human score, explicitly defined: the review an admin chose as final; otherwise, with one reviewer,
+    their latest version; with several, the mean of each reviewer's latest version (critical errors: all of them)."""
+    exp = db.get(LabExperiment, r.experiment_id)
+    rubric = db.get(LabRubric, exp.rubric_id)
+    rows = reviews(db, r)
+    latest: dict = {}
+    for rv in rows:
+        if rv.reviewer not in latest or rv.version > latest[rv.reviewer].version:
+            latest[rv.reviewer] = rv
+    chosen = db.get(LabReview, r.final_review_id) if r.final_review_id else None
+    if chosen is not None:
+        basis, use = "chosen", [chosen]
+    elif len(latest) == 1:
+        basis, use = "single_reviewer", list(latest.values())
+    elif latest:
+        basis, use = "mean_of_reviewers", list(latest.values())
+    else:
+        basis, use = None, []
+    if not use:
+        r.human_scores, r.human_critical, r.human_score, r.final_basis = {}, [], None, None
+        return
+    crits = sorted({k for rv in use for k in rv.scores})
+    r.human_scores = {k: round(statistics.mean([rv.scores[k] for rv in use if k in rv.scores]), 2) for k in crits}
+    r.human_critical = [{**c, "by": rv.reviewer} for rv in use for c in rv.critical or []]
+    r.human_score = weighted(r.human_scores, rubric.weights)
+    last = max(use, key=lambda x: x.created_at)
+    r.human_edit, r.human_note = dict(last.edit or {}), last.note
+    r.reviewed_by, r.reviewed_at, r.final_basis = ", ".join(sorted({rv.reviewer for rv in use})), last.created_at, basis
+    r.critical_count = len(_critical(_samples(db, exp)[r.sample_key], r.final, r.auto_checks or [],
+                                     r.judge_scores or [])) + len(r.human_critical)
+
+
+def _edit_volume(final: dict, edit: dict) -> float | None:
+    if not edit:
+        return None
+    a = "\n".join(final.get(k, "") for k in sorted(final))
+    b = "\n".join(edit.get(k, final.get(k, "")) for k in sorted(final))
+    return round(1 - difflib.SequenceMatcher(None, a, b, autojunk=False).ratio(), 4)
 
 
 def edit_volume(r: LabRun) -> float | None:
     """Share of the final text the editor changed (0 = nothing, 1 = everything)."""
-    if not r.human_edit:
-        return None
-    a = "\n".join(r.final.get(k, "") for k in sorted(r.final))
-    b = "\n".join(r.human_edit.get(k, r.final.get(k, "")) for k in sorted(r.final))
-    return round(1 - difflib.SequenceMatcher(None, a, b, autojunk=False).ratio(), 4)
+    return _edit_volume(r.final or {}, r.human_edit or {})
 
 
 def reveal(exp: LabExperiment, by: str) -> None:
@@ -592,6 +1101,8 @@ def hidden(exp: LabExperiment) -> bool:
 
 def approve_config(db: Session, exp: LabExperiment, config_key: str, tier: str, genre: str | None, note: str | None,
                    by: str) -> LabApproval:
+    """Owner's record for a future Economy / Balanced / Premium profile (no production effect). A new approval for
+    the same language, genre and tier supersedes the active one; history is kept."""
     if tier not in PROFILE_TIERS:
         raise ValidationFailed(f"tier must be one of {PROFILE_TIERS}")
     if exp.status != "completed":
@@ -604,11 +1115,44 @@ def approve_config(db: Session, exp: LabExperiment, config_key: str, tier: str, 
     if not reviewed:
         raise ValidationFailed("a configuration is approved only with human-reviewed results (an AI judge alone is "
                                "never the only criterion)")
+    old = db.scalars(select(LabApproval).where(LabApproval.status == "active", LabApproval.tier == tier,
+                                               LabApproval.target_lang == exp.target_lang,
+                                               (LabApproval.genre == genre) if genre else LabApproval.genre.is_(None))).all()
     a = LabApproval(experiment_id=exp.id, config_key=config_key, target_lang=exp.target_lang, genre=genre, tier=tier,
-                    config=cfg, note=note, approved_by=by, created_at=utcnow())
+                    config={**cfg, "experiment_config_sha256": exp.config_sha256}, note=note, approved_by=by,
+                    created_at=utcnow(), status="active", supersedes_id=old[-1].id if old else None)
     db.add(a)
     db.flush()
+    for o in old:
+        o.status, o.superseded_by_id = "superseded", a.id
+    db.flush()
     return a
+
+
+def revoke_approval(db: Session, a: LabApproval, by: str, reason: str) -> LabApproval:
+    if a.status != "active":
+        raise ValidationFailed(f"approval is {a.status}")
+    if not (reason or "").strip():
+        raise ValidationFailed("give a reason to revoke an approval")
+    a.status, a.revoked_by, a.revoked_at, a.revoke_reason = "revoked", by, utcnow(), reason
+    return a
+
+
+def approval_out(a: LabApproval) -> dict:
+    return {"id": str(a.id), "experiment_id": str(a.experiment_id), "config_key": a.config_key,
+            "target_lang": a.target_lang, "genre": a.genre, "tier": a.tier, "note": a.note,
+            "approved_by": a.approved_by, "created_at": a.created_at.isoformat(), "status": a.status,
+            "supersedes_id": str(a.supersedes_id) if a.supersedes_id else None,
+            "superseded_by_id": str(a.superseded_by_id) if a.superseded_by_id else None,
+            "revoked_by": a.revoked_by, "revoked_at": a.revoked_at.isoformat() if a.revoked_at else None,
+            "revoke_reason": a.revoke_reason, "label": a.config.get("label"), "kind": a.config.get("kind")}
+
+
+def review_out(rv: LabReview) -> dict:
+    return {"id": str(rv.id), "reviewer": rv.reviewer, "version": rv.version, "scores": rv.scores,
+            "critical": rv.critical, "note": rv.note, "edit": rv.edit, "edit_volume": rv.edit_volume,
+            "weighted": rv.weighted, "supersedes_id": str(rv.supersedes_id) if rv.supersedes_id else None,
+            "created_at": rv.created_at.isoformat()}
 
 
 # ---------------------------------------------------------------- reports
@@ -725,7 +1269,15 @@ def experiment_out(db: Session, exp: LabExperiment, with_summary: bool = False) 
          "config_sha256": exp.config_sha256, "created_at": exp.created_at.isoformat() if exp.created_at else None,
          "rubric": db.get(LabRubric, exp.rubric_id).version, "judges": [j["model_name"] for j in exp.judge_ids],
          "configs": [{"key": c["key"], "blind_label": _labels(exp)[c["key"]]} if hide else c for c in exp.configs],
-         "spent": float(_spent(db, exp))}
+         "spent": float(_spent(db, exp)), "version": exp.version,
+         "parent_id": str(exp.parent_id) if exp.parent_id else None,
+         "phase_id": str(exp.phase_id) if exp.phase_id else None,
+         "unit_max_cost": float(exp.unit_max_cost) if exp.unit_max_cost is not None else None,
+         "approved_paid": exp.approved_paid, "approved_sha256": exp.approved_sha256,
+         "lease": {"owner": exp.lease_owner, "until": exp.lease_until.isoformat() if exp.lease_until else None,
+                   "heartbeat_at": exp.heartbeat_at.isoformat() if exp.heartbeat_at else None},
+         # prompt texts and hashes; model identities only once revealed
+         "reproducibility": None if hide else exp.reproducibility}
     if with_summary:
         o["summary"] = summary(db, exp)
     return o
@@ -740,10 +1292,12 @@ def run_out(db: Session, r: LabRun, exp: LabExperiment) -> dict:
     return {"id": str(r.id), "config_key": None if hide else r.config_key, "blind_label": r.blind_label,
             "sample_key": r.sample_key, "repeat": r.repeat, "status": r.status, "error": r.error, "raw": r.raw,
             "edited": r.edited, "final": r.final, "stages": stages, "auto_checks": r.auto_checks,
-            "judge_scores": [{**j, "judge": f"judge {i + 1}" if hide else j["judge"], "provider": None if hide else j["provider"]}
+            "judge_scores": [{**j, "judge": f"judge {i + 1}" if hide else j["judge"], "provider": None if hide else j["provider"],
+                              "model_reported": None if hide else j.get("model_reported")}
                              for i, j in enumerate(r.judge_scores or [])],
             "human_scores": r.human_scores, "human_critical": r.human_critical, "human_edit": r.human_edit,
-            "human_note": r.human_note, "reviewed_by": r.reviewed_by, "judge_score": r.judge_score,
+            "human_note": r.human_note, "reviewed_by": r.reviewed_by, "final_basis": r.final_basis,
+            "final_review_id": str(r.final_review_id) if r.final_review_id else None, "judge_score": r.judge_score,
             "human_score": r.human_score, "auto_score": r.auto_score, "critical_count": r.critical_count,
             "quality": quality_of(r)[0], "evidence": quality_of(r)[1], "edit_volume": edit_volume(r),
             "costs": r.costs, "tokens": r.tokens, "latency_ms": r.latency_ms, "han": r.han}

@@ -11,6 +11,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.api.deps import admin, operator, viewer
+from app.core.config import get_settings
 from app.core.crypto import encrypt, mask
 from app.core.db import get_db
 from app.core.errors import BudgetExceeded, ProviderError, ValidationFailed
@@ -358,6 +359,10 @@ def upsert_route(body: RouteIn, actor: Actor = Depends(admin), db: Session = Dep
         mm = db.get(AIModel, mid)
         if mm is None:
             raise HTTPException(404, f"Model {mid} not found")
+        pp = db.get(AIProvider, mm.provider_id)
+        if pp is not None and (pp.is_mock or pp.kind == "mock") and get_settings().env == "production":
+            raise HTTPException(400, f"{mm.model_name} is a mock model: mock models are never used by production "
+                                     "routes (audit A1)")
         if families.is_mt(mm):
             raise HTTPException(400, f"{mm.model_name} is a MACHINE_TRANSLATION model: it takes only its official "
                                      "prompt templates and is used through the specialized translation adapter, not "
