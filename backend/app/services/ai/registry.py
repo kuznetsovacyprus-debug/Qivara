@@ -11,7 +11,9 @@ Everything here is free: it reads the provider's own model list (no tokens gener
   person enters its prices (the router refuses paid models without a price).
 
 The owner's rule of 2026-12-11: new models are connected through the Atlas Cloud key, so Atlas Cloud is the
-default provider for imports. Other providers (OpenRouter, any OpenAI-compatible API) stay possible.
+default provider for imports. 2026-12-16 the owner added OpenRouter (key OPENROUTER_API_KEY) for models Atlas does
+not offer (Tencent Hy-MT), custom OpenAI-compatible endpoints and, later, self-hosted GPU endpoints.
+Family and model type (general_llm / machine_translation) come from the dynamic registry in families.py.
 """
 import json
 from datetime import datetime
@@ -23,6 +25,8 @@ from sqlalchemy.orm import Session
 from app.core.errors import FactoryError, ValidationFailed
 from app.models import AIModel, AIModelPrice, AIProvider
 from app.models.base import utcnow
+from app.services.ai.families import apply_spec
+from app.services.ai.families import detect as family_detect
 
 PRESETS = [
     {"key": "atlas_cloud", "name": "Atlas Cloud", "kind": "openai_compatible", "base_url": "https://api.atlascloud.ai/v1",
@@ -32,10 +36,32 @@ PRESETS = [
     {"key": "openrouter", "name": "OpenRouter", "kind": "openai_compatible", "base_url": "https://openrouter.ai/api/v1",
      "api_key_env": "OPENROUTER_API_KEY", "auth_type": "bearer",
      "extra": {"public_models_url": "https://openrouter.ai/api/v1/models"},
-     "note": "Optional, not needed while Atlas Cloud covers the models. Add only with the owner's decision."},
+     "note": "OpenAI-compatible gateway, added by the owner 2026-12-16 for models Atlas Cloud does not offer "
+             "(Tencent Hy-MT2). Public model list with prices; the key is checked against /models."},
     {"key": "custom", "name": "", "kind": "openai_compatible", "base_url": "", "api_key_env": "", "auth_type": "bearer",
      "extra": {}, "note": "Any OpenAI-compatible API: base URL and auth from the provider's own documentation."},
+    {"key": "self_hosted", "name": "", "kind": "openai_compatible", "base_url": "", "api_key_env": "", "auth_type": "none",
+     "extra": {"self_hosted": True},
+     "note": "Own GPU endpoint (vLLM / SGLang / TensorRT-LLM serve an OpenAI-compatible /v1). Register only an "
+             "endpoint that already runs: nothing is rented or deployed from here. GPU-hour accounting: stage 4."},
 ]
+
+
+def direct_presets(db: Session) -> list[dict]:
+    """Direct connections to model vendors, from the family registry (editable data, not code)."""
+    from app.services.ai.families import list_families
+
+    out = []
+    for f in list_families(db):
+        d = f.direct_api or {}
+        if not d or not f.enabled:
+            continue
+        out.append({"key": f"direct:{f.key}", "name": f.vendor or f.title, "kind": d.get("kind", "openai_compatible"),
+                    "base_url": d.get("base_url") or "", "api_key_env": d.get("api_key_env") or "", "auth_type": "bearer",
+                    "extra": {}, "family": f.key, "docs_url": f.docs_url,
+                    "note": "Direct API of the vendor. Confirm base URL and auth in the vendor's documentation; the "
+                            "free connection check verifies the key before any model is enabled."})
+    return out
 
 
 def _cfg(p: AIProvider):
@@ -116,6 +142,8 @@ def remote_models(db: Session, p: AIProvider, match: str | None = None, transpor
                     "cached_input_price": r.get("cached"), "context_window": r.get("context_window"),
                     "max_output_tokens": r.get("max_output_tokens"), "features": r.get("features"),
                     "priced": r.get("input") is not None and r.get("output") is not None,
+                    "family": family_detect(rid, r.get("display_name"), db)[0],
+                    "model_type": family_detect(rid, r.get("display_name"), db)[1],
                     "in_registry": m is not None, "model_id": str(m.id) if m else None,
                     "enabled": m.enabled if m else None})
     out.sort(key=lambda x: x["external_model_id"])
@@ -146,7 +174,8 @@ def import_models(db: Session, p: AIProvider, external_ids: list[str], by: str, 
             report["not_offered"].append(rid)
             continue
         priced = r.get("input") is not None and r.get("output") is not None
-        m = AIModel(provider_id=p.id, model_name=rid, display_name=r.get("display_name") or rid, currency="USD",
+        fam, mtype = family_detect(rid, r.get("display_name"), db)
+        m = AIModel(provider_id=p.id, model_name=rid, model_type=mtype, display_name=r.get("display_name") or rid, currency="USD",
                     input_price_per_mtok=Decimal(str(r["input"])) if priced else Decimal(0),
                     output_price_per_mtok=Decimal(str(r["output"])) if priced else Decimal(0),
                     cached_input_price_per_mtok=Decimal(str(r["cached"])) if r.get("cached") is not None else None,
@@ -157,9 +186,11 @@ def import_models(db: Session, p: AIProvider, external_ids: list[str], by: str, 
                     available=True, availability_checked_at=now,
                     availability_note=(f"imported from the provider's list by {by}; disabled until reviewed and benchmarked"
                                        + ("" if priced else "; NO PRICE in the provider's list: enter prices before enabling")),
-                    model_family=family_of(rid, r.get("display_name")),
+                    model_family=fam,
                     supported_features=list(r.get("features") or []) if isinstance(r.get("features"), list) else [],
                     benchmark_status="untested")
+        if apply_spec(m, r):
+            report.setdefault("machine_translation", []).append(rid)
         db.add(m)
         if priced:
             record_price(db, m, source, by)
@@ -175,18 +206,9 @@ def unpriced(m: AIModel) -> bool:
     return not (m.input_price_per_mtok or 0) and not (m.output_price_per_mtok or 0) and not (m.price_rules or {}).get("per_image")
 
 
-FAMILIES = (("deepseek", "deepseek"), ("qwen", "qwen"), ("glm", "glm"), ("minimax", "minimax"), ("kimi", "kimi"),
-            ("moonshot", "kimi"), ("mistral", "mistral"), ("gemini", "gemini"), ("gpt", "gpt"), ("claude", "claude"),
-            ("llama", "llama"))
-
-
-def family_of(model_id: str, display_name: str | None = None) -> str | None:
+def family_of(model_id: str, display_name: str | None = None, db: Session | None = None) -> str | None:
     """Family only where the provider's own id or name says it; otherwise None (set by a person)."""
-    hay = f"{model_id} {display_name or ''}".lower()
-    for needle, fam in FAMILIES:
-        if needle in hay:
-            return fam
-    return None
+    return family_detect(model_id, display_name, db)[0]
 
 
 def _price_tuple(m) -> tuple:

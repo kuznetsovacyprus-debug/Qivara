@@ -16,7 +16,7 @@ from app.models import AIModel, AIProfile, AIProvider, AITaskRoute
 from app.models.ai import TASK_TYPES
 from app.models.base import utcnow
 from app.services import settings_store
-from app.services.ai import registry
+from app.services.ai import families, registry
 
 DATA = Path(__file__).resolve().parents[3] / "data"
 
@@ -36,6 +36,7 @@ def seed_catalog(db: Session, path: Path | None = None) -> dict:
     """Idempotent. New providers/models are added; catalog prices update a model only when the file is newer
     than the date its prices were last checked (admin edits made later are kept)."""
     data = json.loads((path or latest_catalog_file()).read_text(encoding="utf-8"))
+    families.seed_families(db)
     day = data["checked_on"]
     stats = {"providers_added": 0, "models_added": 0, "models_repriced": 0, "profiles": 0}
     provs = {}
@@ -65,7 +66,9 @@ def seed_catalog(db: Session, path: Path | None = None) -> dict:
                           context_window=m.get("context_window") or 128000,
                           max_output_tokens=m.get("max_output_tokens") or 8192, tier=m.get("tier"),
                           default_params=m.get("default_params") or {}, enabled=True,
-                          model_family=registry.family_of(m["model_name"], m.get("display_name")), **fields)
+                          model_family=registry.family_of(m["model_name"], m.get("display_name"), db),
+                          model_type=m.get("model_type") or "general_llm", **fields)
+            families.apply_spec(row, m)
             db.add(row)
             db.flush()
             registry.record_price(db, row, m.get("source") or "catalog " + day, "catalog")

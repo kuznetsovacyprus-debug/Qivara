@@ -1,0 +1,399 @@
+{
+ "checked_on": "2026-12-16",
+ "note": "Machine-translation model specs: official facts from the model authors (context, recommended sampling, prompt templates). A provider's own list wins for its ids, prices and limits; these specs fill what the provider does not publish and tell the specialized adapter which official prompt set to use. context_window null = not stated by the authors (HY-MT1.5): set it from the serving endpoint. OpenRouter web pages (stored copies, 2026-11-27..12-07) showed tencent/hy-mt2-1.8b $0.044/$0.177, tencent/hy-mt2-7b and tencent/hy-mt2-30b-a3b $0.074/$0.295 per 1M tokens, 8K context, single upstream Tencent Cloud; prices are taken only from the API at import time.",
+ "template_sets": {
+  "hy-mt1.5": {
+   "title": "HY-MT1.5 official prompts",
+   "source": {
+    "repo": "https://github.com/Tencent-Hunyuan/Hy-MT",
+    "commit": "13c207d",
+    "file": "README.md"
+   },
+   "instruction_language_for_source": {
+    "zh": "zh",
+    "*": "en"
+   },
+   "templates": {
+    "zh": {
+     "default": "将以下文本翻译为{target_lang}，注意只需要输出翻译后的结果，不要额外解释：\n\n{source_text}",
+     "terminology": "参考下面的翻译：\n{term_lines}\n\n将以下文本翻译为{target_lang}，注意只需要输出翻译后的结果，不要额外解释：\n{source_text}",
+     "term_line": "{source_term} 翻译成 {target_term}",
+     "context": "{background_text}\n参考上面的信息，把下面的文本翻译成{target_lang}，注意不需要翻译上文，也不要额外解释：\n{source_text}\n",
+     "formatted": "将以下<source></source>之间的文本翻译为{target_lang}，注意只需要输出翻译后的结果，不要额外解释，原文中的<sn></sn>标签表示标签内文本包含格式信息，需要在译文中相应的位置尽量保留该标签。输出格式为：<target>str</target>\n\n<source>{source_text}</source>"
+    },
+    "en": {
+     "default": "Translate the following segment into {target_lang}, without additional explanation.\n\n{source_text}"
+    }
+   },
+   "language_names": {
+    "zh": {
+     "ru": "俄语",
+     "en": "英语",
+     "zh": "中文"
+    },
+    "en": {
+     "ru": "Russian",
+     "en": "English",
+     "zh": "Chinese"
+    }
+   },
+   "system_prompt": null,
+   "modes": [
+    "default",
+    "terminology",
+    "context",
+    "formatted"
+   ],
+   "notes": "No default system prompt. Use full language names: Chinese names in Chinese instructions. Formatted translation: <sn></sn> marks formatted spans; answer comes inside <target></target>. The official formatted template names Chinese as the target; target_lang is substituted here."
+  },
+  "hy-mt2": {
+   "title": "Hy-MT2 official prompts",
+   "source": {
+    "repo": "https://github.com/Tencent-Hunyuan/Hy-MT2",
+    "commit": "b3e25e3",
+    "file": "README.md"
+   },
+   "instruction_language_for_source": {
+    "zh": "zh",
+    "*": "en"
+   },
+   "templates": {
+    "zh": {
+     "default": "将以下文本翻译为{target_lang}，注意只需要输出翻译后的结果，不要额外解释：\n\n{source_text}",
+     "terminology": "参考下面的翻译：\n{term_lines}\n将以下文本翻译为{target_lang}，注意只需要输出翻译后的结果，不要额外解释：\n\n{source_text}",
+     "term_line": "{source_term} 翻译成 {target_term}",
+     "style": "请将以下文本翻译为{target_lang}。\n注意翻译的风格要严格符合【{target_style}】\n\n{source_text}",
+     "personalization": "【待翻译文本】\n{source_text}\n\n【翻译任务】\n{numbered_preferences}\n{last_n}、将【待翻译文本】翻译为{target_lang}。",
+     "preference_line": "{n}、{preference}",
+     "delimiters": "请将以下文本准确翻译为{target_lang}。\n你必须在译文中保留等量的分隔符，绝对不可遗漏、转义或翻译该符号，并注意分隔符的位置。\n\n{source_text}",
+     "context": "【背景信息】\n{background_text}\n\n请结合背景信息将以下文本翻译为{target_lang}。\n\n【待翻译文本】\n{source_text}"
+    },
+    "en": {
+     "default": "Translate the following text into {target_lang}. Note that you should only output the translated result without any additional explanation:\n\n{source_text}",
+     "terminology": "Reference the following translations:\n{term_lines}\n\nTranslate the following text into {target_lang}. Note that you must ONLY output the translated result without any additional explanation:\n\n{source_text}",
+     "term_line": "{source_term} translates to {target_term}",
+     "style": "Please translate the following text into {target_lang}. Note that the translation style must strictly conform to [{target_style}]:\n\n{source_text}",
+     "personalization": "[Source Text]\n{source_text}\n\n[Translation Tasks]\n{numbered_preferences}\n{last_n}. Translate the [Source Text] into {target_lang}.",
+     "preference_line": "{n}. {preference}",
+     "delimiters": "Please accurately translate the following text into {target_lang}.\nYou must retain the exact same number of delimiters in the translation. Strictly do not omit, escape, or translate these symbols, and pay close attention to their placement.\n\n{source_text}",
+     "context": "[Background Information]\n{background_text}\n\nPlease translate the following text into {target_lang}, taking the provided background information into consideration.\n\n[Source Text]\n{source_text}"
+    }
+   },
+   "language_names": {
+    "zh": {
+     "ru": "俄语",
+     "en": "英语",
+     "zh": "中文"
+    },
+    "en": {
+     "ru": "Russian",
+     "en": "English",
+     "zh": "Chinese"
+    }
+   },
+   "system_prompt": null,
+   "modes": [
+    "default",
+    "terminology",
+    "style",
+    "personalization",
+    "delimiters",
+    "context"
+   ],
+   "notes": "No default system prompt. Combining several instructions in one prompt is not an official template: the adapter must use one mode per request or a combination validated in the Translation Lab. Formatting markup is omitted from the official prompts (bold in the README is display formatting)."
+  },
+  "hy-mt3": {
+   "title": "Hy-MT3 official prompts",
+   "source": {
+    "repo": "https://github.com/Tencent-Hunyuan/Hy-MT3",
+    "commit": "b163a1f",
+    "file": "README.md"
+   },
+   "instruction_language_for_source": {
+    "zh": "zh",
+    "*": "en"
+   },
+   "templates": {
+    "zh": {
+     "default": "将以下文本翻译为{target_lang}，注意只需要输出翻译后的结果，不要额外解释：\n\n{source_text}",
+     "terminology": "参考下面的翻译：\n{term_lines}\n将以下文本翻译为{target_lang}，注意只需要输出翻译后的结果，不要额外解释：\n\n{source_text}",
+     "term_line": "{source_term} 翻译成 {target_term}",
+     "style": "请将以下文本翻译为{target_lang}。\n注意翻译的风格要严格符合【{target_style}】\n\n{source_text}",
+     "personalization": "【待翻译文本】\n{source_text}\n\n【翻译任务】\n{numbered_preferences}\n{last_n}、将【待翻译文本】翻译为{target_lang}。",
+     "preference_line": "{n}、{preference}",
+     "delimiters": "请将以下文本准确翻译为{target_lang}。\n你必须在译文中保留等量的分隔符，绝对不可遗漏、转义或翻译该符号，并注意分隔符的位置。\n\n{source_text}",
+     "context": "【背景信息】\n{background_text}\n\n请结合背景信息将以下文本翻译为{target_lang}。\n\n【待翻译文本】\n{source_text}"
+    },
+    "en": {
+     "default": "Translate the following text into {target_lang}. Note that you should only output the translated result without any additional explanation:\n\n{source_text}",
+     "terminology": "Reference the following translations:\n{term_lines}\n\nTranslate the following text into {target_lang}. Note that you must ONLY output the translated result without any additional explanation:\n\n{source_text}",
+     "term_line": "{source_term} translates to {target_term}",
+     "style": "Please translate the following text into {target_lang}. Note that the translation style must strictly conform to [{target_style}]:\n\n{source_text}",
+     "personalization": "[Source Text]\n{source_text}\n\n[Translation Tasks]\n{numbered_preferences}\n{last_n}. Translate the [Source Text] into {target_lang}.",
+     "preference_line": "{n}. {preference}",
+     "delimiters": "Please accurately translate the following text into {target_lang}.\nYou must retain the exact same number of delimiters in the translation. Strictly do not omit, escape, or translate these symbols, and pay close attention to their placement.\n\n{source_text}",
+     "context": "[Background Information]\n{background_text}\n\nPlease translate the following text into {target_lang}, taking the provided background information into consideration.\n\n[Source Text]\n{source_text}"
+    }
+   },
+   "language_names": {
+    "zh": {
+     "ru": "俄语",
+     "en": "英语",
+     "zh": "中文"
+    },
+    "en": {
+     "ru": "Russian",
+     "en": "English",
+     "zh": "Chinese"
+    }
+   },
+   "system_prompt": null,
+   "modes": [
+    "default",
+    "terminology",
+    "style",
+    "personalization",
+    "delimiters",
+    "context"
+   ],
+   "notes": "Same instruction set as Hy-MT2 (README of Hy-MT3, commit b163a1f)."
+  }
+ },
+ "models": [
+  {
+   "key": "hy-mt1.5-1.8b",
+   "title": "HY-MT1.5-1.8B",
+   "family": "hy-mt",
+   "version": "1.5",
+   "size": "1.8B",
+   "model_type": "machine_translation",
+   "match": [
+    "hy-mt1.5-1.8b"
+   ],
+   "template_set": "hy-mt1.5",
+   "recommended_params": {
+    "temperature": 0.7,
+    "top_p": 0.6,
+    "top_k": 20,
+    "repetition_penalty": 1.05
+   },
+   "context_window": null,
+   "max_output_tokens": null,
+   "languages_count": 38,
+   "source": {
+    "repo": "https://github.com/Tencent-Hunyuan/Hy-MT",
+    "commit": "13c207d",
+    "file": "README.md"
+   },
+   "hosted_on": [
+    "self-hosted (vLLM / SGLang / TensorRT-LLM, OpenAI-compatible)"
+   ]
+  },
+  {
+   "key": "hy-mt1.5-7b",
+   "title": "HY-MT1.5-7B",
+   "family": "hy-mt",
+   "version": "1.5",
+   "size": "7B",
+   "model_type": "machine_translation",
+   "match": [
+    "hy-mt1.5-7b"
+   ],
+   "template_set": "hy-mt1.5",
+   "recommended_params": {
+    "temperature": 0.7,
+    "top_p": 0.6,
+    "top_k": 20,
+    "repetition_penalty": 1.05
+   },
+   "context_window": null,
+   "max_output_tokens": null,
+   "languages_count": 38,
+   "source": {
+    "repo": "https://github.com/Tencent-Hunyuan/Hy-MT",
+    "commit": "13c207d",
+    "file": "README.md"
+   },
+   "hosted_on": [
+    "self-hosted (vLLM / SGLang / TensorRT-LLM, OpenAI-compatible)"
+   ]
+  },
+  {
+   "key": "hy-mt2-1.8b",
+   "title": "Hy-MT2-1.8B",
+   "family": "hy-mt",
+   "version": "2",
+   "size": "1.8B",
+   "model_type": "machine_translation",
+   "match": [
+    "hy-mt2-1.8b"
+   ],
+   "template_set": "hy-mt2",
+   "recommended_params": {
+    "temperature": 0.7,
+    "top_p": 0.6,
+    "top_k": 20,
+    "repetition_penalty": 1.05
+   },
+   "context_window": 8192,
+   "max_output_tokens": 4096,
+   "languages_count": 38,
+   "source": {
+    "repo": "https://github.com/Tencent-Hunyuan/Hy-MT2",
+    "commit": "b3e25e3",
+    "file": "README.md"
+   },
+   "hosted_on": [
+    "OpenRouter (tencent/... ids; prices to confirm through the API)",
+    "self-hosted (vLLM / SGLang / TensorRT-LLM, OpenAI-compatible)"
+   ]
+  },
+  {
+   "key": "hy-mt2-7b",
+   "title": "Hy-MT2-7B",
+   "family": "hy-mt",
+   "version": "2",
+   "size": "7B",
+   "model_type": "machine_translation",
+   "match": [
+    "hy-mt2-7b"
+   ],
+   "template_set": "hy-mt2",
+   "recommended_params": {
+    "temperature": 0.7,
+    "top_p": 0.6,
+    "top_k": 20,
+    "repetition_penalty": 1.05
+   },
+   "context_window": 8192,
+   "max_output_tokens": 4096,
+   "languages_count": 38,
+   "source": {
+    "repo": "https://github.com/Tencent-Hunyuan/Hy-MT2",
+    "commit": "b3e25e3",
+    "file": "README.md"
+   },
+   "hosted_on": [
+    "OpenRouter (tencent/... ids; prices to confirm through the API)",
+    "self-hosted (vLLM / SGLang / TensorRT-LLM, OpenAI-compatible)"
+   ]
+  },
+  {
+   "key": "hy-mt2-30b-a3b",
+   "title": "Hy-MT2-30B-A3B (MoE)",
+   "family": "hy-mt",
+   "version": "2",
+   "size": "30B-A3B",
+   "model_type": "machine_translation",
+   "match": [
+    "hy-mt2-30b-a3b"
+   ],
+   "template_set": "hy-mt2",
+   "recommended_params": {
+    "temperature": 0.7,
+    "top_p": 1.0,
+    "top_k": -1,
+    "repetition_penalty": 1.0
+   },
+   "context_window": 8192,
+   "max_output_tokens": 4096,
+   "languages_count": 38,
+   "source": {
+    "repo": "https://github.com/Tencent-Hunyuan/Hy-MT2",
+    "commit": "b3e25e3",
+    "file": "README.md"
+   },
+   "hosted_on": [
+    "OpenRouter (tencent/... ids; prices to confirm through the API)",
+    "self-hosted (vLLM / SGLang / TensorRT-LLM, OpenAI-compatible)"
+   ]
+  },
+  {
+   "key": "hy-mt3-1.8b",
+   "title": "Hy-MT3-1.8B",
+   "family": "hy-mt",
+   "version": "3",
+   "size": "1.8B",
+   "model_type": "machine_translation",
+   "match": [
+    "hy-mt3-1.8b"
+   ],
+   "template_set": "hy-mt3",
+   "recommended_params": {
+    "temperature": 0.7,
+    "top_p": 0.6,
+    "top_k": 20,
+    "repetition_penalty": 1.05
+   },
+   "context_window": 8192,
+   "max_output_tokens": 4096,
+   "languages_count": 102,
+   "source": {
+    "repo": "https://github.com/Tencent-Hunyuan/Hy-MT3",
+    "commit": "b163a1f",
+    "file": "README.md"
+   },
+   "hosted_on": [
+    "self-hosted (vLLM / SGLang / TensorRT-LLM, OpenAI-compatible)"
+   ]
+  },
+  {
+   "key": "hy-mt3-7b",
+   "title": "Hy-MT3-7B",
+   "family": "hy-mt",
+   "version": "3",
+   "size": "7B",
+   "model_type": "machine_translation",
+   "match": [
+    "hy-mt3-7b"
+   ],
+   "template_set": "hy-mt3",
+   "recommended_params": {
+    "temperature": 0.7,
+    "top_p": 0.6,
+    "top_k": 20,
+    "repetition_penalty": 1.05
+   },
+   "context_window": 8192,
+   "max_output_tokens": 4096,
+   "languages_count": 102,
+   "source": {
+    "repo": "https://github.com/Tencent-Hunyuan/Hy-MT3",
+    "commit": "b163a1f",
+    "file": "README.md"
+   },
+   "hosted_on": [
+    "self-hosted (vLLM / SGLang / TensorRT-LLM, OpenAI-compatible)"
+   ]
+  },
+  {
+   "key": "hy-mt3-30b-a3b",
+   "title": "Hy-MT3-30B-A3B (MoE)",
+   "family": "hy-mt",
+   "version": "3",
+   "size": "30B-A3B",
+   "model_type": "machine_translation",
+   "match": [
+    "hy-mt3-30b-a3b"
+   ],
+   "template_set": "hy-mt3",
+   "recommended_params": {
+    "temperature": 0.7,
+    "top_p": 1.0,
+    "top_k": -1,
+    "repetition_penalty": 1.0
+   },
+   "context_window": 8192,
+   "max_output_tokens": 4096,
+   "languages_count": 102,
+   "source": {
+    "repo": "https://github.com/Tencent-Hunyuan/Hy-MT3",
+    "commit": "b163a1f",
+    "file": "README.md"
+   },
+   "hosted_on": [
+    "self-hosted (vLLM / SGLang / TensorRT-LLM, OpenAI-compatible)"
+   ]
+  }
+ ]
+}

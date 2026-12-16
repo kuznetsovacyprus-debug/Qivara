@@ -20,6 +20,9 @@ AUTH_TYPES = ("bearer", "x-api-key", "x-goog-api-key", "none")
 CONNECTION_STATUSES = ("unknown", "ok", "no_key", "key_rejected", "error", "disabled")
 BUDGET_SCOPES = ("global", "provider", "model", "novel", "chapter", "locale", "task_type", "purpose")
 BENCHMARK_STATUSES = ("untested", "testing", "passed", "failed")
+# GENERAL_LLM: chat models driven by our own prompts. MACHINE_TRANSLATION: dedicated translation models (Hy-MT,
+# Qwen-MT, ...) that only take their authors' prompt templates, through the specialized translation adapter.
+MODEL_TYPES = ("general_llm", "machine_translation", "embedding", "image_generation")
 
 
 class AIProvider(UUIDPk, Timestamps, Base):
@@ -77,6 +80,28 @@ class AIModel(UUIDPk, Timestamps, Base):
     supported_features: Mapped[list] = mapped_column(JSONB, default=list, server_default="[]")
     supported_languages: Mapped[list] = mapped_column(JSONB, default=list, server_default="[]")
     benchmark_status: Mapped[str] = mapped_column(String(15), default="untested", server_default="untested")
+    # model types and families (HY-MT stage 1)
+    model_type: Mapped[str] = mapped_column(String(30), default="general_llm", server_default="general_llm")
+    spec_key: Mapped[str | None] = mapped_column(String(100))  # entry of data/mt_model_specs.json, if one matches
+    prompt_template_set: Mapped[str | None] = mapped_column(String(40))  # official template set, e.g. hy-mt2
+
+
+class AIModelFamily(UUIDPk, Timestamps, Base):
+    """Dynamic family registry: how a provider's model id is recognised (Qwen, DeepSeek, Hy-MT, ...). Seeded from
+    data/ai_model_families.json, then edited by the admin; nothing about a family is fixed in code."""
+
+    __tablename__ = "ai_model_families"
+    key: Mapped[str] = mapped_column(String(40), unique=True)
+    title: Mapped[str] = mapped_column(String(120))
+    vendor: Mapped[str | None] = mapped_column(String(120))
+    patterns: Mapped[list] = mapped_column(JSONB, default=list, server_default="[]")  # lowercase substrings
+    mt_patterns: Mapped[list] = mapped_column(JSONB, default=list, server_default="[]")  # -> machine_translation
+    position: Mapped[int] = mapped_column(Integer, default=100)  # lower = checked first (specific before general)
+    docs_url: Mapped[str | None] = mapped_column(String(500))
+    direct_api: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")  # preset for a direct connection
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    source: Mapped[str] = mapped_column(String(20), default="seed")  # seed | manual
+    note: Mapped[str | None] = mapped_column(Text)
 
 
 class AITaskRoute(UUIDPk, Timestamps, Base):
