@@ -1,11 +1,67 @@
 name: ci
+# Full checks on every pull request and on every push to the main branches (after merge).
+# Work branches are checked through their pull request only, so a commit is not built twice
+# (once for push and once for pull_request). Run manually from the Actions tab at any time.
 on:
   push:
+    branches: [merge/v3, main]
   pull_request:
   workflow_dispatch:  # manual run from the Actions tab or the API
+
+# Least privilege: the workflow only reads the repository. No secrets are used.
+permissions:
+  contents: read
+
+# A newer commit on the same pull request cancels the outdated run of that pull request.
+# Pushes to the main branches and manual runs are never cancelled.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  backend:
+  changes:
+    # Skips the build only when a pull request changes nothing but documentation
+    # (files under docs/ or Markdown files in the repository root). Anything else,
+    # every push to a main branch and every manual run get the full checks.
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      docs_only: ${{ steps.classify.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0, persist-credentials: false }
+      - id: classify
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          docs_only=false
+          if [ "$EVENT" = pull_request ] && files="$(git diff --name-only "$BASE_SHA...$HEAD_SHA")" && [ -n "$files" ]; then
+            if ! printf '%s\n' "$files" | grep -qvE '^(docs/.*|[^/]+\.md)$'; then docs_only=true; fi
+            printf 'Changed files:\n%s\n' "$files"
+          fi
+          echo "docs_only=$docs_only" | tee -a "$GITHUB_OUTPUT"
+
+  backend-lint:
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults: { run: { working-directory: backend } }
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: astral-sh/setup-uv@v5
+        with: { enable-cache: true, cache-dependency-glob: backend/uv.lock }
+      - run: uv sync
+      - run: uv run ruff check app tests
+
+  backend:
+    needs: [changes, backend-lint]
+    if: needs.changes.outputs.docs_only != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
     services:
       postgres:
         image: pgvector/pgvector:pg16
@@ -18,17 +74,53 @@ jobs:
     defaults: { run: { working-directory: backend } }
     steps:
       - uses: actions/checkout@v4
+        with: { persist-credentials: false }
       - uses: astral-sh/setup-uv@v5
+        with: { enable-cache: true, cache-dependency-glob: backend/uv.lock }
       - run: uv sync
-      - run: uv run ruff check app tests
       - run: uv run pytest -q
+
   frontend:
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     defaults: { run: { working-directory: frontend } }
     steps:
       - uses: actions/checkout@v4
+        with: { persist-credentials: false }
       - uses: actions/setup-node@v4
-        with: { node-version: 22 }
+        with: { node-version: 22, cache: npm, cache-dependency-path: frontend/package-lock.json }
       - run: npm ci
       - run: npm run typecheck
       - run: npm run build
+
+  ci-ok:
+    # Single result for branch protection: green only if every check passed, or if the checks
+    # were skipped because the pull request changes documentation only.
+    needs: [changes, backend-lint, backend, frontend]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          RESULTS: ${{ toJSON(needs) }}
+          DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
+        run: |
+          echo "$RESULTS"
+          python3 - <<'PY'
+          import json, os, sys
+          needs = json.loads(os.environ["RESULTS"])
+          docs_only = os.environ.get("DOCS_ONLY") == "true"
+          bad = []
+          for name, job in needs.items():
+              result = job["result"]
+              if result == "success":
+                  continue
+              if result == "skipped" and docs_only and name != "changes":
+                  continue
+              bad.append(f"{name}={result}")
+          if bad:
+              sys.exit("CI failed: " + ", ".join(bad))
+          print("CI passed" + (" (documentation-only change: build skipped)" if docs_only else ""))
+          PY
