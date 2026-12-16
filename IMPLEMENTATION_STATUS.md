@@ -858,8 +858,11 @@ endpoints; no paid request, no GPU, no deploy.
   a future Economy / Balanced / Premium profile and require human-reviewed results; they change no route or profile.
   No automatic winner, nothing reaches production.
 - `python -m app.cli lab-demo`: offline demo (labelled mock provider, two [MOCK] experiments).
-- Real benchmark plan for the owner: `docs/TRANSLATION_LAB_BENCHMARK_PLAN.md` (11 configurations per language, 2
-  judges, reference set x2 + 6 real chapters, forecast ≈ $16.7, proposed cap $20). Not run.
+- Real benchmark plan for the owner: `docs/TRANSLATION_LAB_BENCHMARK_PLAN.md` v2 (2026-12-16): phased P0–P5 with
+  stop points (judge calibration, screening of 11 translators, finalists on 6 real chapters, stability, report);
+  1,388 requests, forecast $8.87, with reserve $11.09, phase caps $12.50 of the $20 cap. Not run; spending not approved.
+- Final read-only audit (owner request 2026-12-16 12:31 UTC): `docs/TRANSLATION_LAB_AUDIT_2026-12-16.md`, findings
+  A1–A11 (A4 high: parallel runs of one experiment). Hand-over for another agent: `HANDOVER.md`.
 - The paused draft branch `wip/phase-c-translation-lab` (built on the old benchmark tables, untested) is superseded
   and not merged.
 - Tests: tests/test_translation_lab.py (13). Full suite 316 passed, 1 skipped; ruff clean; alembic 0022 up / down /
