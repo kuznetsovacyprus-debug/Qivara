@@ -102,7 +102,8 @@ def create_job(db: Session, *, segments: list[dict], target_lang: str, model_ids
                purpose: str = "test", ref_type: str | None = None, ref_id: str | None = None, novel_id=None,
                chapter_id=None, source_revision: int | None = None, mode_policy: dict | None = None,
                params: dict | None = None, reasoning: str = "off", created_by: str | None = None,
-               identity_lock: list | None = None, max_cost: float | None = None) -> TranslationJob:
+               identity_lock: list | None = None, max_cost: float | None = None,
+               max_chunk_tokens: int | None = None, fresh: bool = False) -> TranslationJob:
     if target_lang not in ("ru", "en"):
         raise ValidationFailed("target language must be ru or en (direct, independent CN -> RU and CN -> EN)")
     if source_lang != "zh":
@@ -133,12 +134,13 @@ def create_job(db: Session, *, segments: list[dict], target_lang: str, model_ids
         + profile.max_context_tokens
     budgets = [Budget(context_window=e["context_window"], max_output_tokens=e["max_output_tokens"],
                       output_ratio=profile.output_ratio[target_lang], overhead_tokens=overhead,
-                      max_chunk_tokens=profile.max_chunk_tokens) for e in models]
+                      max_chunk_tokens=max_chunk_tokens or profile.max_chunk_tokens) for e in models]
     budget = min(budgets, key=lambda b: b.source_limit())  # every fallback model must fit the same chunks
     chunks = plan_chunks(segs, budget)
     config = {"engine": ADAPTER_VERSION, "domain": {"name": profile.name, "version": profile.version},
               "source_lang": source_lang, "target_lang": target_lang, "models": models, "mode_policy": policy,
-              "params": params or {}, "reasoning": reasoning, "style": profile.style.get(target_lang),
+              "params": params or {}, "reasoning": reasoning, "fresh": bool(fresh),
+              "max_chunk_tokens": max_chunk_tokens or profile.max_chunk_tokens, "style": profile.style.get(target_lang),
               "budget": {"source_limit": budget.source_limit(), "overhead_tokens": overhead,
                          "output_ratio": budget.output_ratio, "margin": budget.margin,
                          "context_window": budget.context_window, "max_output_tokens": budget.max_output_tokens},
@@ -220,6 +222,7 @@ class _Run:
         cr = adapter.build(self.job_view(entry), segs, self.job.terminology or [], context, max_out)
         cr.request.locale = self.cfg["target_lang"]
         cr.request.novel_id, cr.request.chapter_id = self.job.novel_id, self.job.chapter_id
+        use_cache = use_cache and not self.cfg.get("fresh")  # Lab repeats: a new answer, never the cached one
         cr.request.use_cache = use_cache
         t0 = time.monotonic()
         req_sha = hashlib.sha256(cr.rendered.encode()).hexdigest()
@@ -411,10 +414,12 @@ def _release(job_id, me: str) -> None:
                    .values(lease_owner=None, lease_until=None))
 
 
-def run_job(job_id, mentions: list | None = None, worker: str | None = None, lease_seconds: int = LEASE_SECONDS) -> dict:
+def run_job(job_id, mentions: list | None = None, worker: str | None = None, lease_seconds: int = LEASE_SECONDS,
+            max_cost: float | None = None) -> dict:
     """Translate pending chunks in order; commit after each (checkpoint). AIHeld / BudgetExceeded leave the job
     'held' with finished chunks kept and are re-raised so the job queue retries later. A job claimed by another
-    live worker is left alone ({"status": "busy"})."""
+    live worker is left alone ({"status": "busy"}). max_cost: a caller's current cap (e.g. what is left of a Lab
+    experiment budget), replacing the cap frozen at creation for this run only."""
     me = worker or uuid.uuid4().hex
     with session_scope() as db:
         job = db.get(TranslationJob, job_id)
@@ -440,6 +445,8 @@ def run_job(job_id, mentions: list | None = None, worker: str | None = None, lea
                                     tokens=estimate_tokens(s["text"])) for s in job.segments]
                 lock = mentions if mentions is not None else (job.identity_lock or [])
                 run = _Run(job, segs_all, lock, chunk_seq=ch.seq, n_segments=len(ch.segment_ids))
+                if max_cost is not None:
+                    run.max_cost = max_cost
                 held_reason = None
                 try:
                     _translate_chunk(run, ch)

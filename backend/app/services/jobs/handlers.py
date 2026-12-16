@@ -256,6 +256,14 @@ def translation_engine_job(ctx: JobContext) -> dict:
     return jobs.run_job(ctx.payload["job_id"])
 
 
+@handler("lab.experiment_run", queue="translation", max_attempts=1)
+def lab_experiment_run(ctx: JobContext) -> dict:
+    """Run or resume a Translation Lab experiment (approved only; units checkpointed, engine jobs journaled)."""
+    from app.services.lab import experiments
+
+    return experiments.run(ctx.payload["experiment_id"])
+
+
 @handler("ai.benchmark_run", queue="translation", max_attempts=1)
 def ai_benchmark_run(ctx: JobContext) -> dict:
     from app.services.ai import benchmark

@@ -69,6 +69,7 @@ from app.models.knowledge import (
     MemorySnapshot,
     ReviewItem,
 )
+from app.models.lab import LabApproval, LabDataset, LabExperiment, LabRubric, LabRun  # noqa: E402
 from app.models.qcore import (  # noqa: E402
     AdaptationLink,
     Author,
@@ -110,6 +111,7 @@ __all__ = [
     "AIProfile", "AIPromptVersion", "BenchmarkResult", "BenchmarkRun",
     "ChapterTranslation", "ParagraphAlignment", "TranslationRevision",
     "AIModelCapability", "TranslationCall",
+    "LabApproval", "LabDataset", "LabExperiment", "LabRubric", "LabRun",
     "TranslationChunk", "TranslationJob",
     "AnalysisRun", "Entity", "EntityAlias", "EntityLocalization", "EntityMention", "Fact", "KnowledgeState",
     "MemorySnapshot", "ReviewItem",
