@@ -246,6 +246,16 @@ def translation_edit_chapter(ctx: JobContext) -> dict:
                                  job_id=ctx.job_id)
 
 
+@handler("translation.engine_job", queue="translation", max_attempts=1)
+def translation_engine_job(ctx: JobContext) -> dict:
+    """Run or resume a Translation Engine job (checkpointed per chunk, call journal: a rerun never pays for finished
+    chunks or for answers already received). Uses the job's own Identity Lock snapshot (reproducible); a job claimed
+    by another worker is left alone."""
+    from app.services.translation.engine import jobs
+
+    return jobs.run_job(ctx.payload["job_id"])
+
+
 @handler("ai.benchmark_run", queue="translation", max_attempts=1)
 def ai_benchmark_run(ctx: JobContext) -> dict:
     from app.services.ai import benchmark

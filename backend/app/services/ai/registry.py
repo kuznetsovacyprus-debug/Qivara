@@ -192,6 +192,10 @@ def import_models(db: Session, p: AIProvider, external_ids: list[str], by: str, 
         if apply_spec(m, r):
             report.setdefault("machine_translation", []).append(rid)
         db.add(m)
+        db.flush()
+        from app.services.translation.engine import capabilities
+
+        capabilities.seed_from_sources(db, m, r, by=by)
         if priced:
             record_price(db, m, source, by)
         report["imported"].append(rid)
