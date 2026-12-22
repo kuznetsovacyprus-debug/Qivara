@@ -1,11 +1,27 @@
 name: ci
+# Full checks on every pull request and on every push to the main branches (after merge).
+# Work branches are checked through their pull request only, so a commit is not built twice
+# (once for push and once for pull_request). Run manually from the Actions tab at any time.
 on:
   push:
+    branches: [merge/v3, main]
   pull_request:
   workflow_dispatch:  # manual run from the Actions tab or the API
+
+# Least privilege: the workflow only reads the repository. No secrets are used.
+permissions:
+  contents: read
+
+# A newer commit on the same pull request cancels the outdated run of that pull request.
+# Pushes to the main branches and manual runs are never cancelled.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   backend:
     runs-on: ubuntu-24.04
+    timeout-minutes: 25
     services:
       postgres:
         image: pgvector/pgvector:pg16
@@ -18,17 +34,54 @@ jobs:
     defaults: { run: { working-directory: backend } }
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
-      - run: uv sync
-      - run: uv run ruff check app tests
-      - run: uv run pytest -q
+        with: { fetch-depth: 2, persist-credentials: false }
+      - id: scope
+        # Documentation-only pull request (docs/** or Markdown files in the repository root):
+        # the job still runs and reports, but its build steps are skipped. Any other file,
+        # every push to a main branch and every manual run get the full checks.
+        working-directory: .
+        env: { EVENT: "${{ github.event_name }}" }
+        run: |
+          docs_only=false
+          if [ "$EVENT" = pull_request ] && files="$(git diff --name-only HEAD^1 HEAD)" && [ -n "$files" ] \
+             && ! printf '%s\n' "$files" | grep -qvE '^(docs/.*|[^/]+\.md)$'; then docs_only=true; fi
+          echo "docs_only=$docs_only" | tee -a "$GITHUB_OUTPUT"
+      - if: steps.scope.outputs.docs_only != 'true'
+        uses: astral-sh/setup-uv@v5
+        with: { enable-cache: true, cache-dependency-glob: backend/uv.lock }
+      - if: steps.scope.outputs.docs_only != 'true'
+        run: uv sync
+      # Fast check first: a lint error stops the job before the test suite starts.
+      - if: steps.scope.outputs.docs_only != 'true'
+        run: uv run ruff check app tests
+      - if: steps.scope.outputs.docs_only != 'true'
+        run: uv run pytest -q
+
   frontend:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     defaults: { run: { working-directory: frontend } }
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 22 }
-      - run: npm ci
-      - run: npm run typecheck
-      - run: npm run build
+        with: { fetch-depth: 2, persist-credentials: false }
+      - id: scope
+        # Documentation-only pull request (docs/** or Markdown files in the repository root):
+        # the job still runs and reports, but its build steps are skipped. Any other file,
+        # every push to a main branch and every manual run get the full checks.
+        working-directory: .
+        env: { EVENT: "${{ github.event_name }}" }
+        run: |
+          docs_only=false
+          if [ "$EVENT" = pull_request ] && files="$(git diff --name-only HEAD^1 HEAD)" && [ -n "$files" ] \
+             && ! printf '%s\n' "$files" | grep -qvE '^(docs/.*|[^/]+\.md)$'; then docs_only=true; fi
+          echo "docs_only=$docs_only" | tee -a "$GITHUB_OUTPUT"
+      - if: steps.scope.outputs.docs_only != 'true'
+        uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: frontend/package-lock.json }
+      - if: steps.scope.outputs.docs_only != 'true'
+        run: npm ci
+      # Fast check first: a type error stops the job before the build.
+      - if: steps.scope.outputs.docs_only != 'true'
+        run: npm run typecheck
+      - if: steps.scope.outputs.docs_only != 'true'
+        run: npm run build
