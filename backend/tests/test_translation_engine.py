@@ -214,10 +214,14 @@ def test_domain_profiles_only_literary():
 
 # ---------------------------------------------------------------- jobs
 
-def _job(endpoint, models, lang="ru", segs=SEGS, terms=TERMS, purpose="test", **kw):
+def _job(endpoint, models, lang="ru", segs=SEGS, terms=TERMS, purpose="test", approve=True, **kw):
+    """A job; a paid one is approved by the owner as the audit rule A3 requires (tests of the refusal pass
+    approve=False)."""
     with session_scope() as db:
         j = jobs.create_job(db, segments=segs, target_lang=lang, model_ids=[endpoint.ids[m] for m in models],
                             terminology=terms, purpose=purpose, **kw)
+        if approve and jobs.is_paid(j):
+            jobs.approve_job(db, j, "owner", 1.0, j.config_sha256)
         return j.id
 
 
@@ -710,6 +714,7 @@ def test_8_budget_checked_before_every_retry_and_fallback(endpoint, monkeypatch)
     with session_scope() as db:
         j = jobs.create_job(db, segments=_many(4), target_lang="ru", model_ids=[endpoint.ids["tencent/hy-mt2-7b"]],
                             terminology=TERMS, max_cost=0.0002)
+        jobs.approve_job(db, j, "owner", 1.0, j.config_sha256)
         cap = j.id
     with pytest.raises(AIHeld):
         jobs.run_job(cap)
